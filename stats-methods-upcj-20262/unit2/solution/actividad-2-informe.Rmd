@@ -1,0 +1,930 @@
+---
+title: "Actividad 2 - Caso C&A"
+subtitle: "Asesoría a María (C&A) para la compra de dos viviendas mediante Regresión Lineal Múltiple"
+author:
+  - "Grupo 5"
+  - "Juan Alejandro Carrillo Jaimes"
+  - "Laura Nicole Bermúdez Santa"
+date: "`r Sys.Date()`"
+output:
+  bookdown::html_document2:
+    number_sections: true
+    toc: true
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    theme: flatly
+    highlight: tango
+    code_folding: hide
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo      = TRUE,
+  warning   = FALSE,
+  message   = FALSE,
+  fig.align = 'center',
+  out.width = '85%'
+)
+options(scipen = 999)
+
+# Paleta institucional (consistente con el informe de la Unidad 1)
+col_primario   <- "#034A94"
+col_secundario <- "#4AABB8"
+pal_cat        <- c("#034A94", "#4AABB8", "#8DC5CC", "#E15759", "#F2B134", "#9B59B6")
+```
+
+```{r librerias}
+# devtools::install_github("centromagis/paqueteMODELOS", force = TRUE)
+library(paqueteMODELOS)
+library(dplyr)
+library(ggplot2)
+library(plotly)
+library(knitr)
+library(kableExtra)
+library(car)
+library(lmtest)
+```
+
+```{r portada, echo=FALSE, fig.align='center', out.width='45%'}
+knitr::include_graphics("portada.jpg")
+```
+
+---
+
+# Descripción del caso
+
+María comenzó como agente de bienes raíces en Cali hace diez años. Con esa experiencia fundó su propia inmobiliaria, C&A (Casas y Apartamentos), donde hoy trabajan ocho agentes. Las ventas del sector han bajado por las tensiones políticas y sociales de los últimos meses, aunque la banca sigue prestando fuerte para construcción residencial y comercial; se espera que la demanda se recupere cuando esa situación se calme.
+
+Hace dos días le llegó una carta de una compañía internacional que quiere comprar dos viviendas para instalar a dos de sus empleados y sus familias en la ciudad. Las condiciones de cada solicitud son estas:
+
+| Característica | Vivienda 1 | Vivienda 2 |
+|:---|:---:|:---:|
+| Tipo | Casa | Apartamento |
+| Área construida (m²) | 200 | 300 |
+| Parqueaderos | 1 | 3 |
+| Baños | 2 | 3 |
+| Habitaciones | 4 | 5 |
+| Estrato | 4 o 5 | 5 o 6 |
+| Zona | Norte | Sur |
+| Crédito preaprobado | $350 millones | $850 millones |
+
+Este informe ayuda a María a responder ambas solicitudes mediante un modelo de Regresión Lineal Múltiple (RLM) que explique el precio de las propiedades en cada segmento, y a partir de él recomendar ofertas concretas dentro del presupuesto de cada cliente.
+
+# Objetivos
+
+## Objetivo general
+
+Estimar e interpretar modelos de regresión lineal múltiple para el precio de vivienda en dos segmentos del mercado de Cali (casas en zona norte y apartamentos en zona sur), con el fin de predecir el precio de cada vivienda solicitada y recomendar ofertas concretas dentro del crédito preaprobado de cada cliente.
+
+## Objetivos específicos
+
+1. Filtrar y depurar la base de datos para aislar cada segmento de interés (Criterio 1: *Realiza filtro inicial y depuración*).
+2. Explorar, mediante gráficos interactivos de correlación, qué variables se asocian más con el precio en cada segmento (Criterio 2: *Realiza análisis exploratorio de los datos*).
+3. Estimar un modelo de RLM del precio en función del área construida, el estrato, el número de habitaciones, parqueaderos y baños, e interpretar sus coeficientes y su ajuste (Criterio 3: *Estima e interpreta el modelo*).
+4. Predecir puntualmente el precio de cada vivienda solicitada e interpretar el resultado frente al crédito preaprobado (Criterio 4: *Realiza estimación puntual y su interpretación*).
+5. Validar los supuestos estadísticos de cada modelo e interpretar sus implicaciones, sin necesidad de corregirlos (Criterio 5: *Valida los supuestos del modelo*).
+6. A partir de las predicciones del modelo, identificar al menos cinco ofertas potenciales que respeten el presupuesto y las condiciones de cada cliente.
+7. Replicar íntegramente el análisis anterior para la segunda solicitud, con apartamentos de la zona sur (Criterio 6: *Replica el ejercicio con aptos del sur*).
+
+# Datos y depuración
+
+## Carga y descripción de variables
+
+La base `vivienda` del paquete `paqueteMODELOS` contiene las propiedades residenciales ofertadas en Cali durante los últimos tres meses.
+
+```{r cargar-datos}
+data("vivienda")
+dim(vivienda)
+```
+
+**Tabla.** Diccionario de variables de la base `vivienda` (CC = cuantitativa continua, CD = cuantitativa discreta, CO = cualitativa ordinal, CN = cualitativa nominal).
+
+```{r tabla-variables}
+variables_df <- data.frame(
+  Variable = c("id", "zona", "piso", "estrato", "preciom", "areaconst",
+               "parqueaderos", "banios", "habitaciones", "tipo", "barrio",
+               "longitud", "latitud"),
+  Descripcion = c(
+    "Identificador de la propiedad",
+    "Ubicación de la vivienda: Zona Centro, Zona Norte, Zona Oriente, Zona Oeste, Zona Sur",
+    "Piso que ocupa la vivienda (aplica a apartamentos)",
+    "Estrato socioeconómico: 3, 4, 5, 6",
+    "Precio de la vivienda, en millones de pesos",
+    "Área construida (m²)",
+    "Número de parqueaderos",
+    "Número de baños",
+    "Número de habitaciones",
+    "Tipo de vivienda: Casa, Apartamento",
+    "Barrio de ubicación de la vivienda",
+    "Coordenada geográfica de longitud",
+    "Coordenada geográfica de latitud"
+  ),
+  Tipo = c("ID", "CN", "CN", "CO", "CC", "CC", "CD", "CD", "CD", "CN", "CN", "CC", "CC")
+)
+
+kable(variables_df, col.names = c("Variable", "Descripción", "Tipo"),
+      align = c("l", "l", "c")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), full_width = TRUE)
+```
+
+El enunciado pide usar `estrato` junto a las variables de conteo (`habitaciones`, `parqueaderos`, `banios`) como predictoras numéricas del precio. En rigor `estrato` es ordinal, pero aquí se trata como numérica, asumiendo que su efecto sobre el precio es aproximadamente lineal por cada unidad que sube.
+
+## Datos faltantes
+
+**Tabla.** Datos faltantes por variable.
+
+```{r na-tabla}
+na_df <- data.frame(
+  Variable  = names(vivienda),
+  Faltantes = colSums(is.na(vivienda))
+) %>%
+  mutate(Pct = round(Faltantes / nrow(vivienda) * 100, 1)) %>%
+  filter(Faltantes > 0) %>%
+  arrange(desc(Faltantes))
+
+kable(na_df, col.names = c("Variable", "N faltantes", "% faltantes"), align = c("l", "c", "c")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+La mayoría de los faltantes está en `piso`, variable que no entra en ningún modelo de este informe (no aplica a las casas). El caso de `parqueaderos` es distinto: tiene un volumen relevante de vacíos, que interpretamos como ausencia de parqueadero e imputamos con cero en vez de eliminar esas filas. El resto de los faltantes (unas pocas filas en `preciom`, `areaconst`, `banios`, `habitaciones`, `tipo`, `zona` y `estrato`) es un porcentaje marginal del total, así que esas filas simplemente se eliminan.
+
+## Depuración
+
+```{r depuracion}
+vivienda$zona <- factor(vivienda$zona)
+vivienda$tipo <- factor(vivienda$tipo)
+
+vivienda_c <- vivienda %>%
+  filter(!is.na(preciom), !is.na(areaconst), !is.na(banios),
+         !is.na(habitaciones), !is.na(tipo), !is.na(zona), !is.na(estrato))
+
+vivienda_c$parqueaderos[is.na(vivienda_c$parqueaderos)] <- 0
+```
+
+La base original tiene `r nrow(vivienda)` registros; tras la depuración quedan `r nrow(vivienda_c)` registros disponibles para el análisis (`r round(100 * nrow(vivienda_c) / nrow(vivienda), 1)`% del total), sobre los cuales se construyen los dos filtros (`base1`, `base2`) de las siguientes secciones.
+
+## Panorama general del mercado
+
+**Figura.** Distribución del precio de venta (millones de pesos).
+
+```{r panorama-precio}
+ggplot(vivienda_c, aes(x = preciom)) +
+  geom_histogram(bins = 50, fill = col_primario, color = "white") +
+  theme_minimal(base_size = 11) +
+  labs(x = "Precio (millones $)", y = "N° propiedades")
+```
+
+El precio tiene una fuerte asimetría a la derecha (mediana `r round(median(vivienda_c$preciom),0)`M vs. media `r round(mean(vivienda_c$preciom),0)`M): la mayoría de la oferta se concentra en precios medios-bajos, con una cola de propiedades de alto valor.
+
+**Figura (interactiva).** Distribución de precios por zona y tipo de vivienda.
+
+```{r panorama-boxplot}
+plot_ly(vivienda_c, x = ~zona, y = ~preciom, color = ~tipo, type = "box",
+        colors = pal_cat[1:2]) %>%
+  layout(title = "Distribución de precios por zona y tipo de vivienda",
+         xaxis = list(title = "Zona"), yaxis = list(title = "Precio (millones $)"),
+         boxmode = "group")
+```
+
+Esta vista general responde a la componente `zona` del análisis de correlación que pide el paso 2 del enunciado: una vez se filtre cada base por una única zona (Norte o Sur, en las secciones siguientes), `zona` queda constante dentro de cada subconjunto y ya no aporta nada a la correlación. Su efecto ya se puede ver aquí, a nivel general.
+
+**Figura (interactiva).** Ubicación geográfica de las propiedades, coloreada por zona.
+
+```{r panorama-mapa}
+plot_ly(vivienda_c, x = ~longitud, y = ~latitud, color = ~zona, colors = pal_cat,
+        type = "scatter", mode = "markers", marker = list(size = 5, opacity = 0.5)) %>%
+  layout(title = "Ubicación geográfica por zona",
+         xaxis = list(title = "Longitud"),
+         yaxis = list(title = "Latitud", scaleanchor = "x"))
+```
+
+**Tabla.** Rango de coordenadas geográficas observado en cada zona.
+
+```{r rangos-zona}
+rangos_zona <- vivienda_c %>%
+  group_by(zona) %>%
+  summarise(lat_min = min(latitud), lat_max = max(latitud),
+            lon_min = min(longitud), lon_max = max(longitud), .groups = "drop")
+
+kable(rangos_zona %>% mutate(across(where(is.numeric), ~round(., 4))),
+      col.names = c("Zona", "Lat. mín", "Lat. máx", "Lon. mín", "Lon. máx")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+Los rangos de latitud/longitud de las cinco zonas se traslapan considerablemente entre sí. Esto significa que `zona` es una etiqueta reportada por quien publicó el aviso, no un polígono geográfico estricto: dos propiedades con coordenadas casi idénticas pueden estar clasificadas en zonas distintas. Se retoma esta observación en el mapa de verificación de cada uno de los dos casos siguientes.
+
+# Formulación general del modelo de regresión lineal múltiple
+
+Esta formulación aplica de forma idéntica a los dos casos de las secciones siguientes.
+
+**Modelo poblacional.** Con $Y_i=$ `preciom` y $X_{i1},\dots,X_{i5}$ las variables `areaconst`, `estrato`, `habitaciones`, `parqueaderos` y `banios` de la propiedad $i$:
+
+$$
+Y_i = \beta_0 + \beta_1 X_{i1} + \beta_2 X_{i2} + \beta_3 X_{i3} + \beta_4 X_{i4} + \beta_5 X_{i5} + \varepsilon_i, \qquad \varepsilon_i \overset{iid}{\sim} N(0,\sigma^2)
+$$
+
+tal como se vio en la Unidad 2 en la sesión de Modelo de Regresión Lineal Múltiple.
+
+**Estimación.** En forma matricial $y=X\beta+\varepsilon$, el estimador que minimiza la suma de cuadrados de los residuales es
+
+$$
+\hat\beta = (X'X)^{-1}X'y
+$$
+
+esto se explica en la sesión de Estimación Cuadrados Ordinarios de la Unidad 2.
+
+**Significancia individual.** Cada coeficiente se prueba con
+
+$$
+T_{j,0} = \frac{\hat\beta_j}{se(\hat\beta_j)} \overset{H_0:\ \beta_j=0}{\sim} t_{n-p}
+$$
+
+rechazando $H_0$ (variable significativa) cuando el valor-p es menor a 0.05, según se plantea en la sesión de Inferencia sobre los Parámetros de la Unidad 2.
+
+**Bondad de ajuste.**
+
+$$
+R^2 = 1-\frac{SSE}{SST}, \qquad R^2_{ajustado} = 1-(1-R^2)\frac{n-1}{n-p}
+$$
+
+**Predicción individual vs. respuesta media.** Cada solicitud corresponde a una vivienda individual, no al precio promedio de un segmento, por lo que se usa el intervalo de predicción
+
+$$
+\hat Y_0 = x_0\hat\beta, \qquad \widehat{V}[Y_0-\hat Y_0] = MSE\left[1+x_0(X'X)^{-1}x_0'\right]
+$$
+
+que es siempre más ancho que el intervalo de confianza para la media, porque suma la variabilidad propia de una observación futura. La sesión de Inferencia sobre Media y Pronósticos de la Unidad 2 advierte además sobre el riesgo de extrapolación si alguna característica solicitada cae fuera del rango observado.
+
+**Validación de supuestos y multicolinealidad.** Sobre los residuales $e_i=(y_i-\hat y_i)$ se valida normalidad (Shapiro-Wilk), homocedasticidad (Goldfeld-Quandt, con Breusch-Pagan como contraste adicional) e independencia (Durbin-Watson), tal como lo cubre la sesión de Validación de los Supuestos del Modelo (Unidad 2). También se calcula el Factor de Inflación de Varianza $VIF_j=1/(1-R_j^2)$, tomando $VIF_j>10$ como evidencia de un problema grave de multicolinealidad, siguiendo la sesión de Diagnóstico de Multicolinealidad de esa misma unidad.
+
+## Funciones de apoyo
+
+Como los siete pasos del enunciado se replican de forma idéntica para las dos solicitudes (Criterio 6), se definen aquí las funciones que se reutilizan en ambos casos, en vez de repetir el mismo código dos veces.
+
+```{r funciones-apoyo}
+vars_modelo <- c("areaconst", "estrato", "habitaciones", "parqueaderos", "banios")
+
+# Ecuación estimada en LaTeX, con el signo correcto de cada coeficiente
+formatear_ecuacion <- function(modelo, y_nombre = "preciom") {
+  coefs <- coef(modelo)
+  terminos <- paste0(
+    ifelse(coefs[-1] >= 0, " + ", " - "),
+    format(round(abs(coefs[-1]), 3), trim = TRUE),
+    "\\cdot ", names(coefs)[-1]
+  )
+  paste0("\\widehat{", y_nombre, "} = ", round(coefs[1], 2), paste(terminos, collapse = ""))
+}
+
+# Tabla resumen de validación de supuestos (normalidad, homocedasticidad,
+# independencia, VIF), con Shapiro-Wilk sobre muestra si n > 5000
+resumen_supuestos <- function(modelo) {
+  res <- residuals(modelo)
+  n   <- length(res)
+  muestreado <- n > 5000
+  if (muestreado) {
+    set.seed(123)
+    res_sh <- sample(res, 5000)
+  } else {
+    res_sh <- res
+  }
+
+  sh   <- shapiro.test(res_sh)
+  # Se ordena por areaconst: es razonable esperar que la varianza del error
+  # crezca con el tamaño de la propiedad, el patron clasico de heterocedasticidad
+  # en precios inmobiliarios
+  gq   <- lmtest::gqtest(modelo, order.by = ~areaconst, data = model.frame(modelo))
+  bp   <- lmtest::bptest(modelo)
+  dw   <- lmtest::dwtest(modelo)
+  vifs <- car::vif(modelo)
+
+  tabla <- data.frame(
+    Supuesto    = c("Normalidad (Shapiro-Wilk)", "Homocedasticidad (Goldfeld-Quandt)",
+                     "Homocedasticidad (Breusch-Pagan)", "Independencia (Durbin-Watson)",
+                     "Multicolinealidad (VIF máximo)"),
+    Estadistico = c(round(unname(sh$statistic), 3), round(unname(gq$statistic), 3),
+                     round(unname(bp$statistic), 3), round(unname(dw$statistic), 3),
+                     round(max(vifs), 2)),
+    p.valor     = c(signif(sh$p.value, 3), signif(gq$p.value, 3),
+                     signif(bp$p.value, 3), signif(dw$p.value, 3), NA)
+  )
+
+  list(tabla = tabla, n_residuales = n, muestreado = muestreado,
+       p_shapiro = sh$p.value, p_gq = gq$p.value, p_bp = bp$p.value,
+       p_dw = dw$p.value, vif_max = max(vifs))
+}
+
+# Compara una característica solicitada (x0) contra el rango observado,
+# para advertir riesgo de extrapolacion
+chequeo_rango <- function(datos, x0) {
+  vars <- names(x0)
+  data.frame(
+    Variable       = vars,
+    Solicitado     = as.numeric(unlist(x0[1, vars], use.names = FALSE)),
+    Min_observado  = sapply(vars, function(v) min(datos[[v]], na.rm = TRUE)),
+    Max_observado  = sapply(vars, function(v) max(datos[[v]], na.rm = TRUE)),
+    row.names      = NULL
+  ) %>%
+    mutate(Dentro_de_rango = ifelse(Solicitado >= Min_observado & Solicitado <= Max_observado, "Sí", "No"))
+}
+
+# Compara el modelo completo contra un modelo reducido (sin las variables no
+# significativas al 5%) mediante la prueba F parcial / SSextra (anova())
+comparar_modelos <- function(modelo_completo, alpha = 0.05) {
+  coefs      <- summary(modelo_completo)$coefficients
+  vars_todas <- rownames(coefs)[-1]
+  no_signif  <- vars_todas[coefs[vars_todas, "Pr(>|t|)"] > alpha]
+
+  if (length(no_signif) == 0) {
+    return(list(modelo_reducido = NULL, anova = NULL, no_signif = character(0)))
+  }
+
+  datos_modelo      <- model.frame(modelo_completo)
+  respuesta         <- names(datos_modelo)[1]
+  vars_reducido     <- setdiff(vars_todas, no_signif)
+  formula_reducida  <- as.formula(paste(respuesta, "~", paste(vars_reducido, collapse = " + ")))
+  modelo_reducido   <- lm(formula_reducida, data = datos_modelo)
+
+  list(modelo_reducido = modelo_reducido,
+       anova = anova(modelo_reducido, modelo_completo),
+       no_signif = no_signif)
+}
+
+# Distancia de Cook y DFFITS, con sus umbrales de influencia
+diagnostico_influencia <- function(modelo) {
+  p <- length(coef(modelo))
+  n <- nrow(model.frame(modelo))
+  cooksd <- cooks.distance(modelo)
+  dff    <- dffits(modelo)
+  umbral_dffits <- 2 * sqrt(p / n)
+
+  list(n_cook_altos = sum(cooksd > 1),
+       n_dffits_altos = sum(abs(dff) > umbral_dffits),
+       cooksd = cooksd, dffits = dff, umbral_dffits = umbral_dffits)
+}
+
+# Numero e indice de condicion de X'X (deteccion de multicolinealidad via
+# valores propios)
+numero_condicion <- function(modelo) {
+  X  <- model.matrix(modelo)[, -1, drop = FALSE]
+  Xc <- scale(X, center = TRUE, scale = FALSE)
+  vp <- eigen(t(Xc) %*% Xc)$values
+  sqrt(max(vp) / min(vp))
+}
+
+# Validacion cruzada simple (70% estimacion / 30% validacion)
+validacion_cruzada <- function(formula_modelo, datos, prop_estim = 0.7, semilla = 123) {
+  set.seed(semilla)
+  n         <- nrow(datos)
+  n_estim   <- floor(prop_estim * n)
+  idx_estim <- sample(seq_len(n), n_estim)
+
+  m_total <- lm(formula_modelo, data = datos)
+  m_estim <- lm(formula_modelo, data = datos[idx_estim, ])
+
+  respuesta   <- all.vars(formula_modelo)[1]
+  y_valid     <- datos[[respuesta]][-idx_estim]
+  y_hat_valid <- predict(m_estim, newdata = datos[-idx_estim, ])
+  r_val       <- cor(y_valid, y_hat_valid)
+
+  list(R2_total = summary(m_total)$r.squared, r2_validacion = r_val^2,
+       encogimiento = summary(m_total)$r.squared - r_val^2,
+       coef_total = coef(m_total), coef_estim = coef(m_estim))
+}
+```
+
+---
+
+# Caso 1 — Vivienda 1: Casa, Zona Norte (crédito hasta $350 millones)
+
+## Filtro y depuración de la base {#filtro-c1}
+
+*(Rúbrica: Criterio 1 — Realiza filtro inicial y depuración)*
+
+```{r base1-filtro}
+base1 <- vivienda_c %>% filter(tipo == "Casa", zona == "Zona Norte")
+```
+
+La base 1 (`base1`) queda con `r nrow(base1)` registros. Los primeros tres:
+
+**Tabla.** Primeros tres registros de la Base 1.
+
+```{r base1-head}
+kable(head(base1[, c("id","zona","estrato","preciom","areaconst","parqueaderos","banios","habitaciones","tipo","barrio")], 3)) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+```
+
+**Tabla.** Verificación del filtro — Base 1 (conteo por Tipo × Zona).
+
+```{r base1-verif}
+tabla_verif1 <- as.data.frame.matrix(table(base1$tipo, base1$zona))
+kable(tabla_verif1) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+Todas las demás combinaciones de tipo/zona están en cero: la totalidad de `base1` corresponde a Casa × Zona Norte, lo que confirma que el filtro se aplicó correctamente.
+
+**Figura (interactiva).** Ubicación geográfica de las propiedades de la Base 1, coloreadas por estrato.
+
+```{r base1-mapa}
+plot_ly(base1, x = ~longitud, y = ~latitud, type = "scatter", mode = "markers",
+        color = ~estrato, colors = colorRamp(c("#8DC5CC", col_primario)),
+        marker = list(size = 7, opacity = 0.7),
+        text = ~paste("Barrio:", barrio, "<br>Precio:", preciom, "M$<br>Estrato:", estrato),
+        hoverinfo = "text") %>%
+  layout(title = "Ubicación geográfica — Base 1 (Casas, Zona Norte)",
+         xaxis = list(title = "Longitud"), yaxis = list(title = "Latitud"))
+```
+
+Como vimos en la sección de Datos, las zonas se traslapan en coordenadas geográficas, así que el mapa puede mostrar puntos de `base1` cerca de coordenadas que también aparecen en otras zonas. Eso no significa que el filtro esté mal: `zona` es la etiqueta que reportó quien publicó el aviso, la variable de negocio relevante para segmentar la oferta, no un polígono geográfico estricto. Por eso seguimos usándola como criterio de filtro, tal como lo pide el enunciado.
+
+## Análisis exploratorio de los datos {#eda-c1}
+
+*(Rúbrica: Criterio 2 — Realiza análisis exploratorio de los datos)*
+
+Dentro de `base1`, `zona` es constante (todo es Zona Norte) y por tanto no aporta información de correlación; el análisis de correlación se hace sobre `areaconst`, `estrato`, `habitaciones`, `parqueaderos` y `banios`.
+
+```{r base1-corr}
+corr1 <- round(cor(base1[, c("preciom", vars_modelo)], use = "pairwise.complete.obs"), 3)
+```
+
+**Figura (interactiva).** Matriz de correlación — Base 1.
+
+```{r base1-corr-plot}
+plot_ly(x = colnames(corr1), y = colnames(corr1), z = corr1, type = "heatmap",
+        colors = colorRamp(c("#B2182B", "white", col_primario)), zmin = -1, zmax = 1) %>%
+  layout(title = "Matriz de correlación — Base 1")
+```
+
+El coeficiente de correlación de `preciom` con `areaconst` es `r corr1["preciom","areaconst"]`, con `estrato` es `r corr1["preciom","estrato"]`, y con `banios` es `r corr1["preciom","banios"]`: son las tres relaciones más fuertes con el precio. `habitaciones` (`r corr1["preciom","habitaciones"]`) y `parqueaderos` (`r corr1["preciom","parqueaderos"]`) se quedan más atrás.
+
+**Figura (interactiva).** Precio vs. área construida, coloreado por estrato — Base 1.
+
+```{r base1-scatter}
+plot_ly(base1, x = ~areaconst, y = ~preciom, color = ~factor(estrato), colors = pal_cat,
+        type = "scatter", mode = "markers",
+        text = ~paste("Baños:", banios, "<br>Habitaciones:", habitaciones), hoverinfo = "text") %>%
+  layout(title = "Precio vs. área construida (color = estrato) — Base 1",
+         xaxis = list(title = "Área construida (m²)"), yaxis = list(title = "Precio (millones $)"))
+```
+
+**Figura (interactiva).** Precio según número de habitaciones — Base 1.
+
+```{r base1-box-hab}
+plot_ly(base1, x = ~factor(habitaciones), y = ~preciom, type = "box",
+        marker = list(color = col_primario)) %>%
+  layout(title = "Precio según número de habitaciones — Base 1",
+         xaxis = list(title = "N° habitaciones"), yaxis = list(title = "Precio (millones $)"))
+```
+
+El precio crece con el área construida dentro de cada nivel de estrato, y los puntos de estrato más alto se ubican sistemáticamente por encima de los de estrato bajo para una misma área, algo que ya se veía venir por la correlación positiva. El número de habitaciones por sí solo no ordena tan bien el precio: viviendas con más habitaciones no son necesariamente más caras, lo cual tiene sentido si esas habitaciones son más pequeñas o si el área total no crece en la misma proporción.
+
+## Estimación e interpretación del modelo {#modelo-c1}
+
+*(Rúbrica: Criterio 3 — Estima e interpreta el modelo)*
+
+```{r base1-modelo}
+m1 <- lm(preciom ~ areaconst + estrato + habitaciones + parqueaderos + banios, data = base1)
+summary(m1)
+```
+
+La ecuación estimada es:
+
+$$`r formatear_ecuacion(m1)`$$
+
+```{r base1-coefs}
+coefs1 <- summary(m1)$coefficients
+```
+
+Interpretando cada coeficiente (manteniendo las demás variables constantes):
+
+- Área construida: cada metro cuadrado adicional cambia el precio esperado en `r round(coefs1["areaconst","Estimate"],3)` millones de pesos, un efecto `r ifelse(coefs1["areaconst","Pr(>|t|)"]<0.05,"estadísticamente significativo","no estadísticamente significativo")` (p = `r signif(coefs1["areaconst","Pr(>|t|)"],3)`). Tiene sentido que sea el factor con más peso: ya era la variable más correlacionada con el precio.
+- Estrato: un estrato adicional se asocia con un cambio esperado de `r round(coefs1["estrato","Estimate"],2)` millones en el precio, efecto `r ifelse(coefs1["estrato","Pr(>|t|)"]<0.05,"estadísticamente significativo","no estadísticamente significativo")` (p = `r signif(coefs1["estrato","Pr(>|t|)"],3)`). El estrato socioeconómico suele marcar directamente el valor comercial de una zona, así que el resultado no sorprende.
+- Habitaciones: cada habitación adicional cambia el precio esperado en `r round(coefs1["habitaciones","Estimate"],2)` millones; el efecto `r ifelse(coefs1["habitaciones","Pr(>|t|)"]<0.05,"sí resulta estadísticamente significativo","no resulta estadísticamente significativo")` (p = `r signif(coefs1["habitaciones","Pr(>|t|)"],3)`). `r ifelse(coefs1["habitaciones","Pr(>|t|)"]<0.05, "Eso sugiere que, incluso controlando por área, tener más alcobas sí suma valor.", "El EDA ya lo insinuaba: el número de habitaciones por sí solo no explica bien el precio una vez se controla por el área construida, que probablemente ya recoge ese efecto.")`
+- Parqueaderos: cada parqueadero adicional cambia el precio esperado en `r round(coefs1["parqueaderos","Estimate"],2)` millones; el efecto `r ifelse(coefs1["parqueaderos","Pr(>|t|)"]<0.05,"es estadísticamente significativo","no es estadísticamente significativo")` (p = `r signif(coefs1["parqueaderos","Pr(>|t|)"],3)`).
+- Baños: cada baño adicional cambia el precio esperado en `r round(coefs1["banios","Estimate"],2)` millones, efecto `r ifelse(coefs1["banios","Pr(>|t|)"]<0.05,"estadísticamente significativo","no estadísticamente significativo")` (p = `r signif(coefs1["banios","Pr(>|t|)"],3)`). Probablemente porque el número de baños suele venir de la mano de mejores acabados y comodidades.
+
+El modelo obtiene un $R^2=$ `r round(summary(m1)$r.squared,3)` ($R^2$ ajustado = `r round(summary(m1)$adj.r.squared,3)`); estas cinco variables explican `r round(summary(m1)$r.squared*100,1)`% de la variabilidad del precio de las casas de la Zona Norte. Sin tocar el modelo que pide el enunciado, este ajuste podría mejorar de varias formas: agregando variables que quedaron por fuera, como el barrio o la antigüedad de la propiedad; probando una transformación logarítmica de `preciom`, dada la asimetría que vimos en la sección de Datos; o incluyendo interacciones como `areaconst:estrato`, ya que el efecto del área parece cambiar según el estrato en la figura de dispersión anterior.
+
+## Validación de los supuestos del modelo {#supuestos-c1}
+
+*(Rúbrica: Criterio 5 — Valida los supuestos del modelo)*
+
+**Figura.** Gráficos de diagnóstico del modelo — Base 1.
+
+```{r base1-diag-plot}
+par(mfrow = c(2, 2)); plot(m1); par(mfrow = c(1, 1))
+```
+
+**Tabla.** Validación de supuestos — Base 1.
+
+```{r base1-supuestos}
+sup1 <- resumen_supuestos(m1)
+kable(sup1$tabla, col.names = c("Supuesto", "Estadístico", "p-valor")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+La prueba de Shapiro-Wilk se aplicó sobre `r ifelse(sup1$muestreado, paste0("una muestra aleatoria de 5.000 residuales (n=", sup1$n_residuales, " supera el límite de la función)"), paste0("los ", sup1$n_residuales, " residuales del modelo"))` y arrojó un valor-p de `r signif(sup1$p_shapiro,3)`, por lo que `r ifelse(sup1$p_shapiro>0.05,"no se rechaza el supuesto de normalidad","se rechaza el supuesto de normalidad")`. La prueba de Goldfeld-Quandt (p = `r signif(sup1$p_gq,3)`) y la de Breusch-Pagan (p = `r signif(sup1$p_bp,3)`) coinciden en que `r ifelse(sup1$p_gq>0.05 & sup1$p_bp>0.05,"no hay evidencia de heterocedasticidad","hay evidencia de heterocedasticidad en al menos una de las dos pruebas")`. La prueba de Durbin-Watson (p = `r signif(sup1$p_dw,3)`) indica que `r ifelse(sup1$p_dw>0.05,"no hay evidencia de autocorrelación en los residuales","hay evidencia de autocorrelación en los residuales")`. El VIF máximo entre las predictoras es `r round(sup1$vif_max,2)`, `r ifelse(sup1$vif_max<=5,"sin evidencia de multicolinealidad relevante",ifelse(sup1$vif_max<=10,"con un nivel moderado de multicolinealidad","con evidencia de multicolinealidad grave"))`.
+
+Tal como pide el enunciado, no se corrige el modelo; en caso de que alguno de estos supuestos no se cumpla plenamente, se podría: transformar `preciom` con logaritmo si la heterocedasticidad está asociada a la asimetría de precios; usar errores estándar robustos (HC) para una inferencia válida bajo heterocedasticidad; revisar las observaciones influyentes (ver Anexos) que puedan estar distorsionando la normalidad de los residuales; o, si el VIF es alto, prescindir de una de las variables redundantes o aplicar regularización (Ridge/Lasso).
+
+## Estimación puntual y su interpretación {#prediccion-c1}
+
+*(Rúbrica: Criterio 4 — Realiza estimación puntual y su interpretación)*
+
+La solicitud pide un estrato "4 o 5"; se predice para ambos escenarios, manteniendo las demás características exactas de la solicitud (área 200 m², 4 habitaciones, 1 parqueadero, 2 baños).
+
+**Tabla.** Verificación de extrapolación — características solicitadas vs. rango observado en Base 1.
+
+```{r base1-rango}
+x0_e4 <- data.frame(areaconst = 200, estrato = 4, habitaciones = 4, parqueaderos = 1, banios = 2)
+x0_e5 <- data.frame(areaconst = 200, estrato = 5, habitaciones = 4, parqueaderos = 1, banios = 2)
+
+kable(chequeo_rango(base1, x0_e4)) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+**Tabla.** Predicción del precio de la Vivienda 1 (intervalo de predicción al 95%).
+
+```{r base1-prediccion}
+pred1_e4 <- predict(m1, newdata = x0_e4, interval = "prediction")
+pred1_e5 <- predict(m1, newdata = x0_e5, interval = "prediction")
+
+tabla_pred1 <- data.frame(
+  Estrato = c(4, 5),
+  Estimado = c(pred1_e4[1, "fit"], pred1_e5[1, "fit"]),
+  Lim_inferior = c(pred1_e4[1, "lwr"], pred1_e5[1, "lwr"]),
+  Lim_superior = c(pred1_e4[1, "upr"], pred1_e5[1, "upr"])
+) %>% mutate(across(where(is.numeric), ~round(., 1)))
+
+kable(tabla_pred1, col.names = c("Estrato", "Precio estimado (millones)", "Lím. inf. 95% (millones)", "Lím. sup. 95% (millones)")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+interp1_e4 <- if (pred1_e4[1, "upr"] <= 350) {
+  "cubre holgadamente todo el intervalo de predicción"
+} else {
+  paste0("cubre la estimación puntual, aunque el límite superior del intervalo de predicción (",
+         round(pred1_e4[1, "upr"], 1), " M) supera el presupuesto, por lo que conviene apoyarse en las ofertas concretas de la siguiente sección en vez de confiar solo en el punto estimado")
+}
+interp1_e5 <- ifelse(pred1_e5[1, "fit"] <= 350, "dentro del presupuesto", "por encima del presupuesto de 350 millones ya en la estimación puntual")
+```
+
+Para estrato 4, el precio puntual estimado es `r round(pred1_e4[1,"fit"],1)` millones, y el crédito de $350 millones `r interp1_e4`. Para estrato 5, el precio puntual estimado es `r round(pred1_e5[1,"fit"],1)` millones, `r interp1_e5`. En ambos casos, todas las características solicitadas están dentro del rango observado en `base1` (tabla anterior), por lo que no hay riesgo relevante de extrapolación.
+
+## Ofertas potenciales para la Vivienda 1
+
+```{r base1-ofertas}
+base1 <- base1 %>%
+  mutate(precio_modelo = predict(m1, newdata = base1),
+         brecha = precio_modelo - preciom)  # positivo = el modelo la valora por encima de lo que cuesta (subvalorada)
+
+ofertas1 <- base1 %>%
+  filter(preciom <= 350, estrato %in% c(4, 5), areaconst >= 200,
+         habitaciones >= 3, banios >= 2, brecha > 0) %>%
+  arrange(desc(brecha))
+```
+
+Se predice el precio de cada propiedad de `base1` con el modelo `m1` y se calcula la brecha entre ese precio estimado y el precio real de lista: una brecha positiva indica que la propiedad está subvalorada respecto a lo que el modelo esperaría para esas características, es decir, una oportunidad de compra. Entre las propiedades que cumplen el presupuesto y las condiciones de la solicitud, se identificaron `r nrow(ofertas1)` ofertas potenciales `r ifelse(nrow(ofertas1)>=5,"", "(por debajo de las 5 mínimas pedidas por el enunciado con estos criterios; podrían relajarse aún más las condiciones secundarias de búsqueda)")`. Se presentan las `r min(5, nrow(ofertas1))` con mayor brecha positiva:
+
+**Tabla.** Ofertas potenciales recomendadas — Vivienda 1.
+
+```{r base1-ofertas-tabla}
+top1 <- head(ofertas1, min(5, nrow(ofertas1))) %>%
+  select(id, barrio, estrato, preciom, precio_modelo, brecha, areaconst, parqueaderos, banios, habitaciones) %>%
+  mutate(across(c(precio_modelo, brecha), ~round(., 1)))
+
+kable(top1, col.names = c("ID","Barrio","Estrato","Precio lista (millones)","Precio modelo (millones)","Brecha (millones)",
+                            "Área (m²)","Parq.","Baños","Habs.")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = TRUE)
+```
+
+**Figura (interactiva).** Mapa de las ofertas potenciales recomendadas — Vivienda 1.
+
+```{r base1-ofertas-mapa}
+top1_mapa <- head(ofertas1, min(8, nrow(ofertas1)))
+plot_ly(top1_mapa, x = ~longitud, y = ~latitud, type = "scatter", mode = "markers+text",
+        text = ~barrio, textposition = "top center",
+        marker = list(size = 12, color = "#27ae60"),
+        hovertext = ~paste("Barrio:", barrio, "<br>Precio lista:", preciom, "M$<br>Precio modelo:",
+                             round(precio_modelo,1), "M$"), hoverinfo = "text") %>%
+  layout(title = "Ofertas potenciales — Vivienda 1",
+         xaxis = list(title = "Longitud"), yaxis = list(title = "Latitud"))
+```
+
+Estas propiedades cumplen el presupuesto de $350 millones y las condiciones mínimas de la solicitud, y el modelo además las valora por encima de su precio de lista, lo que las convierte en una buena recomendación para María.
+
+---
+
+# Caso 2 — Vivienda 2: Apartamento, Zona Sur (crédito hasta $850 millones)
+
+*(Rúbrica: Criterio 6 — Replica el ejercicio con aptos del sur)*
+
+Esta sección repite íntegramente la estructura del Caso 1 (Secciones \@ref(filtro-c1) a \@ref(prediccion-c1)) para la segunda solicitud.
+
+## Filtro y depuración de la base
+
+```{r base2-filtro}
+base2 <- vivienda_c %>% filter(tipo == "Apartamento", zona == "Zona Sur")
+```
+
+La base 2 (`base2`) queda con `r nrow(base2)` registros, bastante más que `base1`. Tiene sentido: la Zona Sur y los apartamentos concentran la mayor parte de la oferta general de la ciudad, como ya se veía en el panorama de la sección de Datos. Los primeros tres registros:
+
+**Tabla.** Primeros tres registros de la Base 2.
+
+```{r base2-head}
+kable(head(base2[, c("id","zona","estrato","preciom","areaconst","parqueaderos","banios","habitaciones","tipo","barrio")], 3)) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"))
+```
+
+**Tabla.** Verificación del filtro — Base 2 (conteo por Tipo × Zona).
+
+```{r base2-verif}
+tabla_verif2 <- as.data.frame.matrix(table(base2$tipo, base2$zona))
+kable(tabla_verif2) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+Al igual que en la Base 1, todas las demás combinaciones están en cero: la totalidad de `base2` corresponde a Apartamento × Zona Sur.
+
+**Figura (interactiva).** Ubicación geográfica de las propiedades de la Base 2, coloreadas por estrato.
+
+```{r base2-mapa}
+plot_ly(base2, x = ~longitud, y = ~latitud, type = "scatter", mode = "markers",
+        color = ~estrato, colors = colorRamp(c("#8DC5CC", col_primario)),
+        marker = list(size = 6, opacity = 0.6),
+        text = ~paste("Barrio:", barrio, "<br>Precio:", preciom, "M$<br>Estrato:", estrato),
+        hoverinfo = "text") %>%
+  layout(title = "Ubicación geográfica — Base 2 (Apartamentos, Zona Sur)",
+         xaxis = list(title = "Longitud"), yaxis = list(title = "Latitud"))
+```
+
+Igual que en la Base 1, el traslape de coordenadas entre zonas explica que algunos puntos de `base2` caigan cerca de coordenadas que también aparecen en otras zonas. Se mantiene `zona` como criterio de filtro porque es la clasificación de negocio relevante, no una frontera geográfica exacta.
+
+## Análisis exploratorio de los datos
+
+```{r base2-corr}
+corr2 <- round(cor(base2[, c("preciom", vars_modelo)], use = "pairwise.complete.obs"), 3)
+```
+
+**Figura (interactiva).** Matriz de correlación — Base 2.
+
+```{r base2-corr-plot}
+plot_ly(x = colnames(corr2), y = colnames(corr2), z = corr2, type = "heatmap",
+        colors = colorRamp(c("#B2182B", "white", col_primario)), zmin = -1, zmax = 1) %>%
+  layout(title = "Matriz de correlación — Base 2")
+```
+
+En la Base 2, el coeficiente de correlación de `preciom` con `areaconst` es `r corr2["preciom","areaconst"]`, con `estrato` es `r corr2["preciom","estrato"]`, y con `banios` es `r corr2["preciom","banios"]`; `habitaciones` (`r corr2["preciom","habitaciones"]`) y `parqueaderos` (`r corr2["preciom","parqueaderos"]`) muestran de nuevo una asociación más débil.
+
+**Figura (interactiva).** Precio vs. área construida, coloreado por estrato — Base 2.
+
+```{r base2-scatter}
+plot_ly(base2, x = ~areaconst, y = ~preciom, color = ~factor(estrato), colors = pal_cat,
+        type = "scatter", mode = "markers",
+        text = ~paste("Baños:", banios, "<br>Habitaciones:", habitaciones), hoverinfo = "text") %>%
+  layout(title = "Precio vs. área construida (color = estrato) — Base 2",
+         xaxis = list(title = "Área construida (m²)"), yaxis = list(title = "Precio (millones $)"))
+```
+
+**Figura (interactiva).** Precio según número de habitaciones — Base 2.
+
+```{r base2-box-hab}
+plot_ly(base2, x = ~factor(habitaciones), y = ~preciom, type = "box",
+        marker = list(color = col_primario)) %>%
+  layout(title = "Precio según número de habitaciones — Base 2",
+         xaxis = list(title = "N° habitaciones"), yaxis = list(title = "Precio (millones $)"))
+```
+
+El patrón es análogo al de la Base 1: el precio crece con el área dentro de cada estrato, y el número de habitaciones por sí solo no ordena claramente el precio.
+
+## Estimación e interpretación del modelo
+
+```{r base2-modelo}
+m2 <- lm(preciom ~ areaconst + estrato + habitaciones + parqueaderos + banios, data = base2)
+summary(m2)
+```
+
+La ecuación estimada es:
+
+$$`r formatear_ecuacion(m2)`$$
+
+```{r base2-coefs}
+coefs2 <- summary(m2)$coefficients
+```
+
+- Área construida: cada metro cuadrado adicional cambia el precio esperado en `r round(coefs2["areaconst","Estimate"],3)` millones, efecto `r ifelse(coefs2["areaconst","Pr(>|t|)"]<0.05,"estadísticamente significativo","no estadísticamente significativo")` (p = `r signif(coefs2["areaconst","Pr(>|t|)"],3)`).
+- Estrato: un estrato adicional se asocia con un cambio esperado de `r round(coefs2["estrato","Estimate"],2)` millones, efecto `r ifelse(coefs2["estrato","Pr(>|t|)"]<0.05,"estadísticamente significativo","no estadísticamente significativo")` (p = `r signif(coefs2["estrato","Pr(>|t|)"],3)`).
+- Habitaciones: cada habitación adicional cambia el precio esperado en `r round(coefs2["habitaciones","Estimate"],2)` millones; efecto `r ifelse(coefs2["habitaciones","Pr(>|t|)"]<0.05,"estadísticamente significativo","no estadísticamente significativo")` (p = `r signif(coefs2["habitaciones","Pr(>|t|)"],3)`).
+- Parqueaderos: cada parqueadero adicional cambia el precio esperado en `r round(coefs2["parqueaderos","Estimate"],2)` millones; efecto `r ifelse(coefs2["parqueaderos","Pr(>|t|)"]<0.05,"estadísticamente significativo","no estadísticamente significativo")` (p = `r signif(coefs2["parqueaderos","Pr(>|t|)"],3)`). En un edificio de apartamentos el parqueadero suele venderse casi como una unidad aparte, así que su efecto sobre el precio del apartamento puede no comportarse igual que en las casas de la Base 1.
+- Baños: cada baño adicional cambia el precio esperado en `r round(coefs2["banios","Estimate"],2)` millones, efecto `r ifelse(coefs2["banios","Pr(>|t|)"]<0.05,"estadísticamente significativo","no estadísticamente significativo")` (p = `r signif(coefs2["banios","Pr(>|t|)"],3)`).
+
+El modelo obtiene un $R^2=$ `r round(summary(m2)$r.squared,3)` ($R^2$ ajustado = `r round(summary(m2)$adj.r.squared,3)`): estas cinco variables explican `r round(summary(m2)$r.squared*100,1)`% de la variabilidad del precio de los apartamentos de la Zona Sur. `r ifelse(summary(m2)$r.squared < summary(m1)$r.squared, "Es un ajuste menor que el de la Base 1, lo que sugiere que el precio de los apartamentos del sur depende también de factores que estas cinco variables no capturan, como el piso o el barrio específico dentro de una zona tan extensa.", "Es un ajuste parecido o mejor que el de la Base 1.")` Como en el Caso 1, este ajuste podría mejorar (sin tocar el modelo pedido) incorporando barrio o piso, probando `log(preciom)`, o incluyendo la interacción `areaconst:estrato`.
+
+## Validación de los supuestos del modelo
+
+**Figura.** Gráficos de diagnóstico del modelo — Base 2.
+
+```{r base2-diag-plot}
+par(mfrow = c(2, 2)); plot(m2); par(mfrow = c(1, 1))
+```
+
+**Tabla.** Validación de supuestos — Base 2.
+
+```{r base2-supuestos}
+sup2 <- resumen_supuestos(m2)
+kable(sup2$tabla, col.names = c("Supuesto", "Estadístico", "p-valor")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+La prueba de Shapiro-Wilk se aplicó sobre `r ifelse(sup2$muestreado, paste0("una muestra aleatoria de 5.000 residuales (n=", sup2$n_residuales, " supera el límite de la función)"), paste0("los ", sup2$n_residuales, " residuales del modelo"))` y arrojó un valor-p de `r signif(sup2$p_shapiro,3)`, por lo que `r ifelse(sup2$p_shapiro>0.05,"no se rechaza el supuesto de normalidad","se rechaza el supuesto de normalidad")`. Goldfeld-Quandt (p = `r signif(sup2$p_gq,3)`) y Breusch-Pagan (p = `r signif(sup2$p_bp,3)`) coinciden en que `r ifelse(sup2$p_gq>0.05 & sup2$p_bp>0.05,"no hay evidencia de heterocedasticidad","hay evidencia de heterocedasticidad en al menos una de las dos pruebas")`. Durbin-Watson (p = `r signif(sup2$p_dw,3)`) indica que `r ifelse(sup2$p_dw>0.05,"no hay evidencia de autocorrelación","hay evidencia de autocorrelación")`. El VIF máximo es `r round(sup2$vif_max,2)`, `r ifelse(sup2$vif_max<=5,"sin evidencia de multicolinealidad relevante",ifelse(sup2$vif_max<=10,"con un nivel moderado de multicolinealidad","con evidencia de multicolinealidad grave"))`. Con `r sup2$n_residuales` observaciones, es esperable que las pruebas formales rechacen con mayor facilidad desviaciones pequeñas de los supuestos, por lo que conviene dar más peso a los gráficos de diagnóstico que al valor-p aislado. Las mismas sugerencias del Caso 1 (transformación logarítmica, errores robustos, revisar influyentes, regularización) aplican aquí sin modificar el modelo actual.
+
+## Estimación puntual y su interpretación
+
+La solicitud pide estrato "5 o 6"; se predice para ambos escenarios, con las características exactas de la solicitud (área 300 m², 5 habitaciones, 3 parqueaderos, 3 baños).
+
+**Tabla.** Verificación de extrapolación — características solicitadas vs. rango observado en Base 2.
+
+```{r base2-rango}
+x0b_e5 <- data.frame(areaconst = 300, estrato = 5, habitaciones = 5, parqueaderos = 3, banios = 3)
+x0b_e6 <- data.frame(areaconst = 300, estrato = 6, habitaciones = 5, parqueaderos = 3, banios = 3)
+
+kable(chequeo_rango(base2, x0b_e5)) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+**Tabla.** Predicción del precio de la Vivienda 2 (intervalo de predicción al 95%).
+
+```{r base2-prediccion}
+pred2_e5 <- predict(m2, newdata = x0b_e5, interval = "prediction")
+pred2_e6 <- predict(m2, newdata = x0b_e6, interval = "prediction")
+
+tabla_pred2 <- data.frame(
+  Estrato = c(5, 6),
+  Estimado = c(pred2_e5[1, "fit"], pred2_e6[1, "fit"]),
+  Lim_inferior = c(pred2_e5[1, "lwr"], pred2_e6[1, "lwr"]),
+  Lim_superior = c(pred2_e5[1, "upr"], pred2_e6[1, "upr"])
+) %>% mutate(across(where(is.numeric), ~round(., 1)))
+
+kable(tabla_pred2, col.names = c("Estrato", "Precio estimado (millones)", "Lím. inf. 95% (millones)", "Lím. sup. 95% (millones)")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+Para estrato 5, el precio puntual estimado es `r round(pred2_e5[1,"fit"],1)` millones; para estrato 6, `r round(pred2_e6[1,"fit"],1)` millones. El crédito de $850 millones `r ifelse(pred2_e6[1,"upr"]<=850,"cubre holgadamente el intervalo de predicción en ambos escenarios de estrato",ifelse(pred2_e6[1,"fit"]<=850,"cubre la estimación puntual en ambos escenarios, aunque el límite superior del intervalo de predicción para estrato 6 lo supera","no alcanza a cubrir la estimación puntual en el escenario de estrato 6"))`. Todas las características solicitadas están dentro del rango observado en `base2` (tabla anterior), por lo que no hay riesgo relevante de extrapolación.
+
+## Ofertas potenciales para la Vivienda 2
+
+```{r base2-ofertas}
+base2 <- base2 %>%
+  mutate(precio_modelo = predict(m2, newdata = base2),
+         brecha = precio_modelo - preciom)
+
+ofertas2 <- base2 %>%
+  filter(preciom <= 850, estrato %in% c(5, 6), areaconst >= 300,
+         habitaciones >= 4, banios >= 3, parqueaderos >= 2, brecha > 0) %>%
+  arrange(desc(brecha))
+```
+
+Con la misma lógica del Caso 1 (brecha positiva = propiedad subvalorada según el modelo), se identificaron `r nrow(ofertas2)` ofertas potenciales para la Vivienda 2 `r ifelse(nrow(ofertas2)>=5,"", "(por debajo de las 5 mínimas pedidas por el enunciado con estos criterios; podrían relajarse aún más las condiciones secundarias de búsqueda)")`. Se presentan las `r min(5, nrow(ofertas2))` con mayor brecha positiva:
+
+**Tabla.** Ofertas potenciales recomendadas — Vivienda 2.
+
+```{r base2-ofertas-tabla}
+top2 <- head(ofertas2, min(5, nrow(ofertas2))) %>%
+  select(id, barrio, estrato, preciom, precio_modelo, brecha, areaconst, parqueaderos, banios, habitaciones) %>%
+  mutate(across(c(precio_modelo, brecha), ~round(., 1)))
+
+kable(top2, col.names = c("ID","Barrio","Estrato","Precio lista (millones)","Precio modelo (millones)","Brecha (millones)",
+                            "Área (m²)","Parq.","Baños","Habs.")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = TRUE)
+```
+
+**Figura (interactiva).** Mapa de las ofertas potenciales recomendadas — Vivienda 2.
+
+```{r base2-ofertas-mapa}
+top2_mapa <- head(ofertas2, min(8, nrow(ofertas2)))
+plot_ly(top2_mapa, x = ~longitud, y = ~latitud, type = "scatter", mode = "markers+text",
+        text = ~barrio, textposition = "top center",
+        marker = list(size = 12, color = "#27ae60"),
+        hovertext = ~paste("Barrio:", barrio, "<br>Precio lista:", preciom, "M$<br>Precio modelo:",
+                             round(precio_modelo,1), "M$"), hoverinfo = "text") %>%
+  layout(title = "Ofertas potenciales — Vivienda 2",
+         xaxis = list(title = "Longitud"), yaxis = list(title = "Latitud"))
+```
+
+---
+
+# Resultados y Recomendaciones
+
+## ¿Qué determina el precio en cada segmento?
+
+En los dos segmentos, el área construida es la variable con mayor asociación con el precio (r = `r corr1["preciom","areaconst"]` en casas del norte, r = `r corr2["preciom","areaconst"]` en apartamentos del sur), seguida del estrato. El modelo de la Base 1 explica `r round(summary(m1)$r.squared*100,1)`% de la variabilidad del precio y el de la Base 2, `r round(summary(m2)$r.squared*100,1)`%. Ambos podrían mejorar agregando variables como barrio o piso, que dejamos por fuera porque el enunciado pide el modelo solo con estas cinco.
+
+## ¿Alcanza el crédito preaprobado?
+
+Para la Vivienda 1, el precio estimado ronda entre `r round(pred1_e4[1,"fit"],0)` y `r round(pred1_e5[1,"fit"],0)` millones según el estrato (4 o 5), frente a un crédito de $350 millones. Para la Vivienda 2, el precio estimado ronda entre `r round(pred2_e5[1,"fit"],0)` y `r round(pred2_e6[1,"fit"],0)` millones según el estrato (5 o 6), frente a un crédito de $850 millones. Los intervalos de predicción (no solo el punto estimado) deben tenerse en cuenta al negociar, pues reflejan la variabilidad real de una vivienda individual, más amplia que la de un precio promedio.
+
+## ¿Qué ofertas concretas recomendar?
+
+Se identificaron `r nrow(ofertas1)` ofertas para la Vivienda 1 y `r nrow(ofertas2)` para la Vivienda 2 que cumplen el presupuesto y las condiciones solicitadas, y que además el modelo valora por encima de su precio de lista (ver tablas y mapas de cada caso). Estas son el punto de partida recomendado para que los agentes de C&A contacten a los vendedores.
+
+En la práctica, esto le da a María dos rutas de acción: para la Vivienda 1, `r ifelse(pred1_e5[1,"fit"] <= 350, "cualquiera de los dos estratos solicitados cabe dentro del presupuesto", "conviene empezar por mostrar las opciones de estrato 4, que es la que mejor calza con el crédito de $350 millones")`; para la Vivienda 2, `r ifelse(pred2_e6[1,"fit"] <= 850, "el crédito de $850 millones tiene margen en los dos estratos", "conviene priorizar el estrato 5, más holgado frente al crédito")`.
+
+# Anexos
+
+Como soporte del informe ejecutivo, se incluyen aquí las estimaciones, validaciones y comparación de modelos que sustentan las secciones anteriores.
+
+## A.1 Comparación de modelos (prueba F parcial / SSextra)
+
+```{r anexo-comparacion-c1, results='asis'}
+comp1 <- comparar_modelos(m1)
+if (length(comp1$no_signif) == 0) {
+  cat("**Vivienda 1**: todos los coeficientes del modelo completo resultaron significativos al 5%; no existe una versión reducida que comparar, por lo que el modelo completo es también el más parsimonioso.")
+} else {
+  cat(paste0("**Tabla.** Vivienda 1 — Prueba F parcial: modelo reducido (sin ",
+             paste(comp1$no_signif, collapse = ", "), ") vs. modelo completo.\n\n"))
+  kable(as.data.frame(comp1$anova)) %>%
+    kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+}
+```
+
+```{r anexo-comparacion-c2, results='asis'}
+comp2 <- comparar_modelos(m2)
+if (length(comp2$no_signif) == 0) {
+  cat("**Vivienda 2**: todos los coeficientes del modelo completo resultaron significativos al 5%; no existe una versión reducida que comparar.")
+} else {
+  cat(paste0("**Tabla.** Vivienda 2 — Prueba F parcial: modelo reducido (sin ",
+             paste(comp2$no_signif, collapse = ", "), ") vs. modelo completo.\n\n"))
+  kable(as.data.frame(comp2$anova)) %>%
+    kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+}
+```
+
+En ambos casos, la prueba F parcial (SSextra) contrasta si el subconjunto de variables no significativas aporta información conjunta relevante dado que las demás ya están en el modelo (Unidad 2, sesión de Inferencia sobre un Subconjunto de Parámetros): un valor-p mayor a 0.05 respalda simplificar el modelo eliminando esas variables sin pérdida relevante de ajuste.
+
+## A.2 Observaciones influenciales
+
+**Tabla.** Observaciones influenciales detectadas por modelo.
+
+```{r anexo-influencia}
+inf1 <- diagnostico_influencia(m1)
+inf2 <- diagnostico_influencia(m2)
+
+data.frame(
+  Modelo = c("Vivienda 1", "Vivienda 2"),
+  `Obs. con Cook > 1` = c(inf1$n_cook_altos, inf2$n_cook_altos),
+  `Obs. con DFFITS por encima del umbral` = c(inf1$n_dffits_altos, inf2$n_dffits_altos),
+  check.names = FALSE
+) %>%
+  kable() %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+Ninguno de los dos modelos muestra evidencia de que unas pocas observaciones dominen el ajuste de forma crítica (Distancia de Cook), lo cual es esperable dado el tamaño de ambas bases; cualquier observación señalada por DFFITS podría investigarse manualmente antes de confiar en las predicciones puntuales de la Sección de Estimación Puntual, sin que esto implique modificar el modelo actual.
+
+## A.3 Multicolinealidad ampliada (número de condición)
+
+**Tabla.** Diagnóstico ampliado de multicolinealidad (Unidad 2, sesión de Diagnóstico de Multicolinealidad).
+
+```{r anexo-multicolinealidad}
+data.frame(
+  Modelo = c("Vivienda 1", "Vivienda 2"),
+  `VIF máximo` = c(round(sup1$vif_max, 2), round(sup2$vif_max, 2)),
+  `Número de condición (raíz de kappa)` = c(round(numero_condicion(m1), 2), round(numero_condicion(m2), 2)),
+  check.names = FALSE
+) %>%
+  kable() %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+Con el criterio $\sqrt\kappa\leq10$ (sin problema), $10<\sqrt\kappa\leq31.62$ (moderado) y $\sqrt\kappa>31.62$ (grave): el modelo de Vivienda 1 muestra un número de condición `r ifelse(numero_condicion(m1)<=10,"sin problema",ifelse(numero_condicion(m1)<=31.62,"moderado","grave"))`, y el de Vivienda 2, `r ifelse(numero_condicion(m2)<=10,"sin problema",ifelse(numero_condicion(m2)<=31.62,"moderado","grave"))`.
+
+Este resultado contrasta con el VIF, que no encontró problema en ninguno de los dos modelos (sección de Validación de Supuestos). La razón está en que el número de condición se calcula sobre las variables centradas pero no estandarizadas, así que es muy sensible a que las predictoras estén en escalas distintas (`areaconst` va de decenas a miles, mientras `estrato`, `habitaciones`, `parqueaderos` y `banios` van de 0 a 10), no a que estén correlacionadas entre sí. El VIF sí controla por escala, porque se basa en el $R^2$ de regresar cada predictora sobre las demás, así que es el diagnóstico más confiable aquí: no hay evidencia real de multicolinealidad entre las cinco variables del modelo.
+
+## A.4 Validación cruzada (70% estimación / 30% validación)
+
+**Tabla.** Validación cruzada simple (Unidad 2, sesión de Validación Cruzada).
+
+```{r anexo-cv}
+formula_modelo <- preciom ~ areaconst + estrato + habitaciones + parqueaderos + banios
+cv1 <- validacion_cruzada(formula_modelo, base1, semilla = 123)
+cv2 <- validacion_cruzada(formula_modelo, base2, semilla = 123)
+
+data.frame(
+  Modelo = c("Vivienda 1", "Vivienda 2"),
+  `R2 (toda la muestra)` = round(c(cv1$R2_total, cv2$R2_total), 3),
+  `r2 en validación` = round(c(cv1$r2_validacion, cv2$r2_validacion), 3),
+  Encogimiento = round(c(cv1$encogimiento, cv2$encogimiento), 3),
+  check.names = FALSE
+) %>%
+  kable() %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+```
+
+Un encogimiento pequeño (diferencia entre el $R^2$ con toda la muestra y el $r^2$ en la muestra de validación) respalda que el modelo generaliza razonablemente a datos que no participaron en su estimación, en vez de estar sobreajustado a las particularidades de la muestra completa.
+
+## A.5 Información de sesión
+
+```{r sesion}
+sessionInfo()
+```
