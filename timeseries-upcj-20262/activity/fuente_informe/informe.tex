@@ -1,0 +1,102 @@
+\documentclass[conference,10pt]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+
+\renewcommand{\abstractname}{Resumen}
+\renewcommand{\IEEEkeywordsname}{Palabras clave}
+\renewcommand{\tablename}{Tabla}
+\renewcommand{\refname}{Referencias}
+\renewcommand{\figurename}{Fig.}
+
+\begin{document}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+
+\title{\vspace{-6mm}\includegraphics[height=1.5cm]{logo_javeriana_cali.png}\\[1mm]
+Pronóstico de ocupados con promedios móviles\vspace{-3mm}}
+
+\author{\IEEEauthorblockN{Juan Alejandro Carrillo Jaimes}
+\IEEEauthorblockA{Maestría en Ciencia de Datos, Pontificia Universidad Javeriana Cali\\
+Modelos de pronóstico basados en series de tiempo. Actividad 1}\vspace{-4mm}}
+
+\maketitle
+
+\begin{abstract}
+Pronostiqué los ocupados de las 13 principales ciudades de Colombia para julio a diciembre de 2019. El mejor modelo fue un promedio móvil de 12 meses sobre la serie desestacionalizada (RMSE de 89,8 mil personas en prueba). Proyecta entre 10.759 y 10.927 mil ocupados.
+\end{abstract}
+
+\begin{IEEEkeywords}
+series de tiempo, promedio móvil, estacionalidad, mercado laboral.
+\end{IEEEkeywords}
+
+\section{Datos}
+La serie mensual de ocupados (miles de personas) va de enero de 2001 a junio de 2019, 222 datos \cite{agudelo,dane}. Creció hasta 2016 y luego se estancó cerca de 10.800 mil. Cada enero cae unos 310 mil por debajo de la tendencia, y en octubre y noviembre sube unos 185 mil por encima.
+
+\section{Metodología}
+El promedio móvil de orden $k$ usa la media de las últimas $k$ observaciones \cite{agudelo}:
+\begin{equation}
+F_{t+1}=\frac{1}{k}\sum_{i=0}^{k-1}Y_{t-i}.
+\end{equation}
+Cada pronóstico entra al promedio del mes siguiente. Comparé dos variantes con $k=2,\dots,12$: el promedio simple sobre la serie original y el promedio sobre la serie desestacionalizada con una descomposición aditiva \cite{hyndman}, a la que luego le sumo el índice estacional del mes.
+
+Evalué de dos formas. Primero, con los últimos 6 meses (enero a junio de 2019) como prueba. Segundo, con validación de origen móvil: 24 cortes entre febrero de 2017 y enero de 2019, cada uno pronosticando 6 meses. La descomposición usa solo datos de entrenamiento. Las métricas son RMSE, MAE y MAPE.
+
+\section{Resultados}
+En la Tabla~\ref{tab:sel}, el promedio desestacionalizado gana con cualquier $k$ y en las dos evaluaciones. El simple pronostica una línea plana cerca de 10.800 y no anticipa la caída de enero (en 2019 hubo 10.314). El error baja a medida que $k$ crece porque la serie no tiene tendencia reciente. Elegí $k=12$; con 18 o 24 meses el RMSE mejora apenas entre 4 y 5 mil.
+
+\begin{table}[!t]
+\caption{Error de pronóstico a 6 meses (miles de personas)}
+\label{tab:sel}
+\centering
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Modelo & RMSE prueba & MAPE prueba & RMSE$_{cv}$\\
+\midrule
+MA simple, $k=3$ & 250,4 & 1,70\,\% & 243,0\\
+MA simple, $k=12$ & 225,3 & 1,60\,\% & 188,4\\
+MA desest., $k=6$ & 100,5 & 0,84\,\% & 145,8\\
+\textbf{MA desest., $\boldsymbol{k=12}$} & \textbf{89,8} & \textbf{0,75\,\%} & \textbf{126,5}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Reestimado con los 222 meses, el modelo da el pronóstico de la Tabla~\ref{tab:pron} y la Fig.~\ref{fig:pron}. La banda es $\pm1{,}96$ veces el RMSE$_{cv}$. El nivel de fondo queda cerca de 10.750 y lo que mueve el pronóstico es el componente estacional.
+
+\begin{table}[!t]
+\caption{Pronóstico 2019 (miles de personas, banda $\pm248$)}
+\label{tab:pron}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & Jul & Ago & Sep & Oct & Nov & Dic\\
+\midrule
+Pronóstico & 10.797 & 10.759 & 10.819 & 10.914 & 10.927 & 10.845\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig_ieee.pdf}
+\caption{Ocupados desde 2016 y pronóstico del modelo elegido.}
+\label{fig:pron}
+\end{figure}
+
+\section{Conclusiones y limitaciones}
+Con esta serie el promedio móvil simple se queda corto si no se corrige la estacionalidad. Quitarla antes de promediar reduce el RMSE 60\,\% en la prueba de 2019 y 33\,\% en el origen móvil.
+
+Limitaciones: el modelo no proyecta tendencia. Funciona porque la serie lleva tres años plana, y si el empleo vuelve a crecer o cae, el pronóstico se queda atrás. El índice estacional se asume fijo. La banda es aproximada: los cortes se traslapan y supone el mismo error en los seis meses. El modelo solo usa el pasado de la serie, así que un choque como la pandemia de 2020 queda fuera de su alcance. Por último, los datos vienen de una encuesta con error muestral propio \cite{dane}.
+
+\begin{thebibliography}{3}
+\bibitem{agudelo} D. F. Agudelo, ``Modelos de pronósticos basados en series de tiempo,'' notas de clase, Pontificia Universidad Javeriana Cali, 2026.
+\bibitem{hyndman} R. J. Hyndman y G. Athanasopoulos, \emph{Forecasting: Principles and Practice}, 3rd ed. Melbourne, Australia: OTexts, 2021.
+\bibitem{dane} DANE, ``Gran Encuesta Integrada de Hogares (GEIH),'' Bogotá, Colombia.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,853 @@
+---
+title: "Actividad 3 - Rotación de cargo"
+subtitle: "Regresión logística para anticipar la rotación de empleados"
+author:
+  - "Grupo 5"
+  - "Juan Alejandro Carrillo Jaimes"
+  - "Laura Nicole Bermúdez Santa"
+date: "`r Sys.Date()`"
+output:
+  bookdown::html_document2:
+    number_sections: true
+    toc: true
+    toc_depth: 2
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    theme: flatly
+    highlight: tango
+    code_folding: hide
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo      = TRUE,
+  warning   = FALSE,
+  message   = FALSE,
+  fig.align = 'center',
+  out.width = '85%'
+)
+options(scipen = 999)
+
+# Paleta institucional (consistente con los informes de las Unidades 1 y 2)
+col_primario   <- "#034A94"
+col_secundario <- "#4AABB8"
+col_alerta     <- "#E15759"
+pal_rot        <- c("No" = "#4AABB8", "Si" = "#E15759")
+```
+
+```{r librerias}
+# devtools::install_github("centromagis/paqueteMODELOS", force = TRUE)
+library(paqueteMODELOS)
+library(tidyverse)
+library(broom)
+library(corrplot)
+library(car)
+library(pROC)
+library(knitr)
+library(kableExtra)
+
+theme_set(theme_minimal(base_size = 12))
+```
+
+```{r funciones-apoyo}
+# Formatos para el texto y las tablas
+f2  <- function(x, d = 2) formatC(x, format = "f", digits = d)
+pct <- function(x, d = 1) paste0(formatC(100 * x, format = "f", digits = d), "%")
+fp  <- function(p) ifelse(p < 0.001, "< 0.001", formatC(p, format = "f", digits = 3))
+fpi <- function(p) ifelse(p < 0.001, "p < 0.001", paste0("p = ", formatC(p, format = "f", digits = 3)))
+red <- function(or) pct(1 - or, 0)   # reducción porcentual de los odds
+
+tabla <- function(x, full_width = FALSE, ...) {
+  kable(x, ...) %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                  full_width = full_width)
+}
+
+# Métricas de clasificación para un punto de corte (clase positiva: y = 1, rota)
+metricas_corte <- function(prob, y, corte) {
+  pred <- as.integer(prob >= corte)
+  VP <- sum(pred == 1 & y == 1); FP <- sum(pred == 1 & y == 0)
+  FN <- sum(pred == 0 & y == 1); VN <- sum(pred == 0 & y == 0)
+  tibble(Corte = corte, VP = VP, FP = FP, FN = FN, VN = VN,
+         Sensibilidad  = VP / (VP + FN),
+         Especificidad = VN / (VN + FP),
+         VPP           = ifelse(VP + FP > 0, VP / (VP + FP), NA_real_),
+         Exactitud     = (VP + VN) / length(y),
+         Intervenidos  = (VP + FP) / length(y))
+}
+
+# Lectura convencional del AUC (Hosmer y Lemeshow)
+leer_auc <- function(a) {
+  if (a < 0.6) "pobre" else if (a < 0.7) "débil" else if (a < 0.8) "aceptable"
+  else if (a < 0.9) "muy buena" else "sobresaliente"
+}
+```
+
+```{r portada, echo=FALSE, fig.align='center', out.width='45%'}
+knitr::include_graphics("portada.jpg")
+```
+
+---
+
+# El caso
+
+Una empresa quiere anticipar qué empleados van a rotar de cargo y saber qué factores pesan más en esa decisión. Tiene datos históricos de 1470 trabajadores. Con ellos estimamos un modelo de regresión logística que da la probabilidad de rotación de cada empleado, medimos qué tan bien predice, fijamos un punto de corte para decidir a quién intervenir y, con las variables que resultan significativas, proponemos cómo reducir la rotación.
+
+# Datos y preparación
+
+```{r cargar-datos}
+data("rotacion")
+
+n_na  <- sum(is.na(rotacion))
+n_dup <- sum(duplicated(rotacion))
+c(filas = nrow(rotacion), columnas = ncol(rotacion),
+  valores_faltantes = n_na, filas_duplicadas = n_dup)
+```
+
+La base `rotacion` tiene `r nrow(rotacion)` registros y `r ncol(rotacion)` variables, sin valores faltantes ni filas duplicadas. La preparamos así: la respuesta queda como $y=1$ si el empleado rota y $y=0$ si no; las variables ordinales que vienen como números pasan a factores con sus etiquetas; las categorías de referencia son "no trabaja horas extra", "casado" y "muy insatisfecho"; y el ingreso se expresa en miles para que su coeficiente se lea por cada 1000.
+
+```{r recodificacion}
+df_full <- rotacion %>% mutate(
+  y = ifelse(Rotación == "Si", 1, 0),
+
+  Rendimiento_Laboral = factor(Rendimiento_Laboral, levels = 1:4,
+                               labels = c("Bajo", "Medio", "Alto", "Muy alto")),
+  Educación = factor(Educación, levels = 1:5,
+                     labels = c("Primaria", "Secundaria", "Técnico/Tecnólogo", "Pregrado", "Posgrado")),
+  Satisfacción_Ambiental = factor(Satisfacción_Ambiental, levels = 1:4,
+                                  labels = c("Muy insatisfecho", "Insatisfecho", "Satisfecho", "Muy satisfecho")),
+  Satisfación_Laboral = factor(Satisfación_Laboral, levels = 1:4,
+                               labels = c("Muy insatisfecho", "Insatisfecho", "Satisfecho", "Muy satisfecho")),
+  Equilibrio_Trabajo_Vida = factor(Equilibrio_Trabajo_Vida, levels = 1:4,
+                                   labels = c("Muy bajo", "Bajo", "Medio", "Alto")),
+  across(where(is.character), as.factor),
+
+  Horas_Extra         = relevel(Horas_Extra, ref = "No"),
+  Estado_Civil        = relevel(Estado_Civil, ref = "Casado"),
+  Satisfación_Laboral = relevel(Satisfación_Laboral, ref = "Muy insatisfecho"),
+
+  Ingreso_Miles = Ingreso_Mensual / 1000
+)
+
+stopifnot(sum(is.na(df_full)) == 0)   # la recodificación no genera faltantes
+```
+
+# Selección de variables e hipótesis
+
+```{r correlaciones, fig.height=6}
+num_vars <- c("Edad", "Distancia_Casa", "Ingreso_Mensual", "Trabajos_Anteriores",
+              "Años_Experiencia", "Antigüedad", "Antigüedad_Cargo",
+              "Años_ultima_promoción", "Años_acargo_con_mismo_jefe",
+              "Porcentaje_aumento_salarial", "Capacitaciones")
+
+mat_cor <- cor(df_full[num_vars])
+
+corrplot(mat_cor, method = "color", type = "upper",
+         col = colorRampPalette(c(col_alerta, "white", col_primario))(200),
+         tl.cex = 0.7, tl.col = "black", addCoef.col = "black", number.cex = 0.55)
+```
+
+**Figura 1.** Correlaciones entre las variables cuantitativas de la base.
+
+Varias variables cuantitativas miden casi lo mismo. La experiencia total se mueve con el ingreso (r = `r f2(mat_cor["Años_Experiencia","Ingreso_Mensual"])`) y la antigüedad en la empresa con la antigüedad en el cargo (r = `r f2(mat_cor["Antigüedad","Antigüedad_Cargo"])`). Ponerlas juntas en el modelo inflaría los errores estándar, como vimos con la multicolinealidad en la Unidad 2, así que elegimos cuantitativas poco correlacionadas entre sí.
+
+| Variable | Tipo | Por qué se relacionaría con la rotación | Hipótesis |
+|:---|:---|:------------|:------------|
+| `Horas_Extra` | Cualitativa nominal | Las horas extra desgastan y quitan tiempo personal. | Quien trabaja horas extra rota más. |
+| `Satisfación_Laboral` | Cualitativa ordinal | Quien está a gusto tiene menos motivos para cambiar. | A mayor satisfacción, menor rotación. |
+| `Estado_Civil` | Cualitativa nominal | Con compromisos familiares se valora más la estabilidad. | Los solteros rotan más que los casados. |
+| `Edad` | Cuantitativa | Con los años la carrera se asienta. | A mayor edad, menor rotación. |
+| `Ingreso_Mensual` | Cuantitativa | Un mejor salario encarece la decisión de irse. | A mayor ingreso, menor rotación. |
+| `Antigüedad_Cargo` | Cuantitativa | El tiempo en el cargo genera arraigo. | A mayor antigüedad en el cargo, menor rotación. |
+
+```{r base-modelo}
+cat_vars   <- c("Horas_Extra", "Satisfación_Laboral", "Estado_Civil")
+cuant_vars <- c("Edad", "Ingreso_Miles", "Antigüedad_Cargo")
+vars       <- c(cat_vars, cuant_vars)
+
+df    <- df_full %>% select(y, Rotación, all_of(vars))
+p_rot <- mean(df$y)
+
+cor_sel <- cor(df[cuant_vars])
+```
+
+La mayor correlación entre las tres cuantitativas elegidas es `r f2(max(cor_sel[upper.tri(cor_sel)]))`, entre edad e ingreso.
+
+# Análisis univariado {#univariado}
+
+Las variables cualitativas se describen con frecuencias y barras; las cuantitativas, con medidas de centro, dispersión y forma, e histogramas.
+
+**Tabla 1.** Frecuencias de la respuesta y de las variables cualitativas.
+
+```{r uni-cualitativas}
+uni_cat <- map_dfr(c("Rotación", cat_vars), function(v) {
+  df %>% count(Categoría = as.character(.data[[v]])) %>%
+    mutate(Variable = v, Porcentaje = pct(n / sum(n))) %>%
+    select(Variable, Categoría, Frecuencia = n, Porcentaje)
+})
+
+tabla(uni_cat) %>% collapse_rows(columns = 1, valign = "top")
+```
+
+```{r uni-cualitativas-valores, include=FALSE}
+p_he  <- prop.table(table(df$Horas_Extra))
+p_ec  <- prop.table(table(df$Estado_Civil))
+p_sat <- prop.table(table(df$Satisfación_Laboral))
+```
+
+Rotaron `r sum(df$y)` de los `r nrow(df)` empleados, el `r pct(p_rot)`. La respuesta está desbalanceada y eso condiciona dos decisiones posteriores. Un modelo que dijera que nadie rota acertaría el `r pct(1 - p_rot)` de las veces, de modo que la exactitud dice poco. Y como las probabilidades estimadas van a quedar cerca de `r f2(p_rot)`, el corte de 0.5 casi nunca se alcanzaría.
+
+El `r pct(p_he["Si"])` de la planta trabaja horas extra, el `r pct(p_sat["Muy insatisfecho"])` se declara muy insatisfecho con su trabajo y el `r pct(p_ec["Soltero"])` es soltero.
+
+**Tabla 2.** Medidas descriptivas de las variables cuantitativas (ingreso en miles).
+
+```{r uni-cuantitativas}
+asimetria <- function(x) mean((x - mean(x))^3) / sd(x)^3
+
+uni_cuant <- df %>%
+  select(all_of(cuant_vars)) %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "valor") %>%
+  group_by(Variable) %>%
+  summarise(Media = mean(valor), Mediana = median(valor), DE = sd(valor),
+            `CV (%)` = 100 * sd(valor) / mean(valor),
+            Mín = min(valor), Q1 = quantile(valor, 0.25),
+            Q3 = quantile(valor, 0.75), Máx = max(valor),
+            Asimetría = asimetria(valor))
+
+tabla(uni_cuant, digits = 2)
+```
+
+```{r uni-cuantitativas-graf, fig.height=3.6}
+largo_cuant <- df %>%
+  select(all_of(cuant_vars)) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "valor")
+
+ggplot(largo_cuant, aes(valor)) +
+  geom_histogram(bins = 20, fill = col_secundario, color = "white") +
+  geom_vline(data = largo_cuant %>% group_by(variable) %>% summarise(m = median(valor)),
+             aes(xintercept = m), linetype = "dashed", color = col_primario) +
+  facet_wrap(~variable, scales = "free") +
+  labs(x = NULL, y = "Empleados")
+```
+
+**Figura 2.** Histogramas de las variables cuantitativas. La línea punteada es la mediana.
+
+```{r uni-cuantitativas-valores, include=FALSE}
+uc <- uni_cuant %>% column_to_rownames("Variable")
+```
+
+La edad es casi simétrica, con mediana de `r f2(uc["Edad","Mediana"], 0)` años. El ingreso y la antigüedad en el cargo tienen cola a la derecha (asimetría de `r f2(uc["Ingreso_Miles","Asimetría"])` y `r f2(uc["Antigüedad_Cargo","Asimetría"])`): la mitad de los empleados gana menos de `r f2(uc["Ingreso_Miles","Mediana"])` miles y lleva `r f2(uc["Antigüedad_Cargo","Mediana"], 0)` años o menos en su cargo, mientras unos pocos llegan a `r f2(uc["Ingreso_Miles","Máx"], 0)` miles y `r f2(uc["Antigüedad_Cargo","Máx"], 0)` años. Por esa asimetría comparamos los grupos con una prueba no paramétrica en la sección siguiente. Los valores extremos se revisan en el Anexo \@ref(anexo-atipicos).
+
+# Análisis bivariado {#bivariado}
+
+Cada variable se cruza con la rotación usando la prueba que corresponde a su tipo, todas al 5%.
+
+Para una variable cualitativa con $r$ categorías usamos la prueba de independencia de Pearson de la Unidad 1. Si $O_{ij}$ son las frecuencias observadas y $E_{ij}=n_{i\cdot}\,n_{\cdot j}/n$ las esperadas bajo independencia,
+
+$$
+\chi^2=\sum_{i=1}^{r}\sum_{j=1}^{2}\frac{(O_{ij}-E_{ij})^2}{E_{ij}}\;\sim\;\chi^2_{(r-1)},
+\qquad V=\sqrt{\frac{\chi^2}{n}}
+$$
+
+donde $V$ es la V de Cramér, que mide la fuerza de la asociación entre 0 y 1. Para una variable cuantitativa usamos Wilcoxon-Mann-Whitney, que compara los rangos de los dos grupos y no supone normalidad.
+
+```{r biv-cat-graf, fig.height=4}
+tasas_cat <- map_dfr(cat_vars, function(v) {
+  df %>% group_by(categoria = as.character(.data[[v]])) %>%
+    summarise(n = n(), tasa = mean(y), .groups = "drop") %>%
+    mutate(variable = v)
+}) %>%
+  mutate(categoria = factor(categoria,
+                            levels = c("No", "Si", levels(df$Satisfación_Laboral), levels(df$Estado_Civil))))
+
+ggplot(tasas_cat, aes(categoria, tasa)) +
+  geom_col(fill = col_alerta) +
+  geom_hline(yintercept = p_rot, linetype = "dashed", color = col_primario) +
+  geom_text(aes(label = pct(tasa)), vjust = -0.4, size = 3.2) +
+  facet_wrap(~variable, scales = "free_x") +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.12))) +
+  labs(x = NULL, y = "Empleados que rotan") +
+  theme(axis.text.x = element_text(angle = 25, hjust = 1))
+```
+
+**Figura 3.** Porcentaje de empleados que rota en cada categoría. La línea punteada es la rotación global.
+
+**Tabla 3.** Prueba chi-cuadrado de independencia frente a la rotación.
+
+```{r biv-cat-pruebas}
+pruebas_cat <- map_dfr(cat_vars, function(v) {
+  tb <- table(df[[v]], df$Rotación)
+  ch <- chisq.test(tb, correct = FALSE)
+  tibble(Variable = v, `Chi-cuadrado` = unname(ch$statistic), gl = unname(ch$parameter),
+         p = ch$p.value,
+         `V de Cramér` = sqrt(unname(ch$statistic) / sum(tb)),
+         `Esperada mínima` = min(ch$expected))
+})
+
+pruebas_cat %>%
+  mutate(`Valor p` = fp(p)) %>%
+  select(Variable, `Chi-cuadrado`, gl, `Valor p`, `V de Cramér`, `Esperada mínima`) %>%
+  tabla(digits = 2)
+```
+
+```{r biv-cuant-graf, fig.height=3.8}
+df %>%
+  select(Rotación, all_of(cuant_vars)) %>%
+  pivot_longer(-Rotación, names_to = "variable", values_to = "valor") %>%
+  ggplot(aes(Rotación, valor, fill = Rotación)) +
+  geom_boxplot(show.legend = FALSE, outlier.size = 0.8, outlier.alpha = 0.5) +
+  scale_fill_manual(values = pal_rot) +
+  facet_wrap(~variable, scales = "free") +
+  labs(x = "¿El empleado rotó?", y = NULL)
+```
+
+**Figura 4.** Variables cuantitativas según la rotación.
+
+**Tabla 4.** Comparación entre quienes rotan y quienes no (Wilcoxon-Mann-Whitney).
+
+```{r biv-cuant-pruebas}
+pruebas_cuant <- map_dfr(cuant_vars, function(v) {
+  x <- df[[v]]
+  tibble(Variable = v,
+         `Mediana (no rota)` = median(x[df$y == 0]),
+         `Mediana (rota)`    = median(x[df$y == 1]),
+         `Shapiro-Wilk (p)`  = fp(shapiro.test(x)$p.value),
+         p = wilcox.test(x ~ df$Rotación)$p.value)
+})
+
+pruebas_cuant %>%
+  mutate(`Wilcoxon (p)` = fp(p)) %>% select(-p) %>%
+  tabla(digits = 2)
+```
+
+```{r biv-valores, include=FALSE}
+tc <- function(v, cat) tasas_cat$tasa[tasas_cat$variable == v & tasas_cat$categoria == cat]
+pc <- pruebas_cat %>% column_to_rownames("Variable")
+pq <- pruebas_cuant %>% column_to_rownames("Variable")
+```
+
+Las seis pruebas rechazan la hipótesis nula. Las frecuencias esperadas superan 5 en todas las celdas, así que la aproximación $\chi^2$ es válida, y Shapiro-Wilk rechaza la normalidad de las tres cuantitativas, lo que justifica Wilcoxon. La asociación más fuerte es la de las horas extra (V = `r f2(pc["Horas_Extra","V de Cramér"])`): rota el `r pct(tc("Horas_Extra","Si"))` de quienes las trabajan frente al `r pct(tc("Horas_Extra","No"))` del resto. Los solteros rotan el doble que los casados (`r pct(tc("Estado_Civil","Soltero"))` frente a `r pct(tc("Estado_Civil","Casado"))`). En satisfacción la diferencia está en los extremos, `r pct(tc("Satisfación_Laboral","Muy insatisfecho"))` en los muy insatisfechos y `r pct(tc("Satisfación_Laboral","Muy satisfecho"))` en los muy satisfechos, con los dos niveles intermedios casi iguales. Quienes rotan son más jóvenes, ganan menos (mediana de `r f2(pq["Ingreso_Miles","Mediana (rota)"])` frente a `r f2(pq["Ingreso_Miles","Mediana (no rota)"])` miles) y llevan menos tiempo en el cargo.
+
+## Signo del coeficiente y contraste con las hipótesis
+
+Para leer el signo estimamos una regresión logística con cada variable por separado. En el caso de una variable binaria, el resultado se puede anticipar desde la tabla de contingencia. Con horas extra el modelo es $\ln\frac{P}{1-P}=\beta_0+\beta_1x$, con $x=1$ si el empleado las trabaja, y entonces
+
+$$
+\beta_1=\ln\frac{P_1}{1-P_1}-\ln\frac{P_0}{1-P_0}
+\quad\Longrightarrow\quad
+e^{\beta_1}=\frac{P_1/(1-P_1)}{P_0/(1-P_0)}=\frac{a\,d}{b\,c}
+$$
+
+donde $a$ y $b$ son los que rotan y no rotan entre quienes trabajan horas extra, y $c$ y $d$ los mismos conteos entre quienes no. El *odds ratio* de la tabla debe coincidir con $e^{\hat\beta_1}$.
+
+```{r biv-or-manual}
+tb_he <- table(df$Horas_Extra, df$y)
+a <- tb_he["Si", "1"]; b <- tb_he["Si", "0"]; c0 <- tb_he["No", "1"]; d <- tb_he["No", "0"]
+
+or_tabla <- (a * d) / (b * c0)
+or_logit <- exp(coef(glm(y ~ Horas_Extra, family = binomial, data = df))[2])
+
+round(c(a = a, b = b, c = c0, d = d, OR_tabla = or_tabla, OR_logit = unname(or_logit)), 3)
+```
+
+Se cumple: $\frac{`r a`\times`r d`}{`r b`\times`r c0`}=$ `r f2(or_tabla, 3)`, igual al $e^{\hat\beta_1}$ del modelo.
+
+**Tabla 5.** Regresiones logísticas simples y contraste con el signo esperado.
+
+```{r biv-logit-simple}
+esperado <- c(Horas_Extra = 1, Satisfación_Laboral = -1, Estado_Civil = 1,
+              Edad = -1, Ingreso_Miles = -1, Antigüedad_Cargo = -1)
+
+biv <- map_dfr(vars, function(v) {
+  m <- glm(as.formula(paste("y ~", v)), family = binomial, data = df)
+  tidy(m) %>%
+    filter(term != "(Intercept)") %>%
+    transmute(Variable = v, term, Término = str_remove(term, v),
+              Coeficiente = estimate, OR = exp(estimate), p = p.value)
+}) %>%
+  mutate(Término = ifelse(Término == "", "(por unidad)", Término),
+         `Signo esperado` = ifelse(esperado[Variable] > 0, "+", "−"),
+         `Signo estimado` = ifelse(Coeficiente > 0, "+", "−"),
+         Significativo    = ifelse(p < 0.05, "Sí", "No"))
+
+biv %>%
+  mutate(`Valor p` = fp(p)) %>%
+  select(Variable, Término, Coeficiente, OR, `Valor p`, `Signo esperado`, `Signo estimado`, Significativo) %>%
+  tabla(digits = 3) %>%
+  collapse_rows(columns = 1, valign = "top")
+```
+
+```{r biv-logit-valores, include=FALSE}
+bs <- biv %>% column_to_rownames("term")
+```
+
+Los signos coinciden con las seis hipótesis. Trabajar horas extra y ser soltero aumentan la probabilidad de rotar; la satisfacción, la edad, el ingreso y la antigüedad en el cargo la bajan. El único término no significativo es "divorciado" (`r fpi(bs["Estado_CivilDivorciado","p"])`), que no se distingue de "casado". Como varias de estas variables están relacionadas entre sí, falta ver si los efectos se sostienen cuando entran juntas.
+
+# Estimación del modelo {#modelo}
+
+## Planteamiento y estimación
+
+La rotación de cada empleado es $Y_i\sim\text{Bernoulli}(P_i)$. La regresión lineal de la Unidad 2 no aplica porque $x_i'\beta$ puede salirse de $[0,1]$, y por eso se modela el logaritmo de los *odds*:
+
+$$
+\ln\frac{P_i}{1-P_i}=x_i'\beta
+\quad\Longleftrightarrow\quad
+P_i=\frac{1}{1+e^{-x_i'\beta}}
+$$
+
+con $x_i'\beta=\beta_0+\beta_1HE_{Si}+\beta_2Sat_{Insat}+\beta_3Sat_{Satisf}+\beta_4Sat_{Muy\,satisf}+\beta_5EC_{Divorc}+\beta_6EC_{Soltero}+\beta_7Edad+\beta_8Ingreso+\beta_9AntCargo$. Las cualitativas entran como variables indicadoras frente a su categoría de referencia.
+
+Los parámetros se estiman por máxima verosimilitud. La log-verosimilitud y su gradiente son
+
+$$
+\ell(\beta)=\sum_{i=1}^{n}\left[y_i\,x_i'\beta-\ln\!\left(1+e^{x_i'\beta}\right)\right],
+\qquad
+\frac{\partial\ell}{\partial\beta}=X'(y-p)=0
+$$
+
+Estas ecuaciones se parecen a las ecuaciones normales de MCO, $X'(y-X\beta)=0$, pero $p$ depende de $\beta$ de forma no lineal y no tienen solución cerrada. Se resuelven con Newton-Raphson, que en cada paso equivale a un mínimo cuadrado ponderado con $W=\text{diag}\{p_i(1-p_i)\}$:
+
+$$
+\beta^{(t+1)}=\beta^{(t)}+\left(X'WX\right)^{-1}X'(y-p),
+\qquad
+\widehat{V}(\hat\beta)=\left(X'WX\right)^{-1}
+$$
+
+Igual que en la Unidad 2 comparamos el MCO matricial con `lm()`, aquí programamos el algoritmo y lo comparamos con `glm()`.
+
+```{r modelo}
+modelo <- glm(y ~ Horas_Extra + Satisfación_Laboral + Estado_Civil +
+                Edad + Ingreso_Miles + Antigüedad_Cargo,
+              family = binomial(link = "logit"), data = df)
+```
+
+```{r modelo-manual}
+X  <- model.matrix(modelo)
+yv <- df$y
+beta <- rep(0, ncol(X))
+
+for (iter in 1:25) {
+  p_i  <- as.vector(1 / (1 + exp(-X %*% beta)))
+  W    <- p_i * (1 - p_i)
+  paso <- solve(t(X) %*% (W * X), t(X) %*% (yv - p_i))
+  beta <- beta + as.vector(paso)
+  if (max(abs(paso)) < 1e-10) break
+}
+
+p_i   <- as.vector(1 / (1 + exp(-X %*% beta)))
+V_man <- solve(t(X) %*% (p_i * (1 - p_i) * X))
+logv  <- sum(yv * (X %*% beta) - log(1 + exp(X %*% beta)))
+
+dif_coef <- max(abs(beta - coef(modelo)))
+dif_ee   <- max(abs(sqrt(diag(V_man)) - sqrt(diag(vcov(modelo)))))
+
+data.frame(iteraciones = iter,
+           log_verosimilitud = round(logv, 4),
+           logLik_glm = round(as.numeric(logLik(modelo)), 4),
+           dif_max_coef = formatC(dif_coef, format = "e", digits = 1),
+           dif_max_ee   = formatC(dif_ee, format = "e", digits = 1))
+```
+
+El algoritmo converge en `r iter` iteraciones y reproduce los coeficientes y los errores estándar de `glm()`; las diferencias aparecen después de la quinta cifra decimal y vienen de que `glm()` se detiene con una tolerancia menos estricta.
+
+**Tabla 6.** Coeficientes del modelo, prueba de Wald y *odds ratios* con intervalo de confianza al 95%.
+
+```{r modelo-or}
+coefs <- tidy(modelo) %>%
+  bind_cols(as_tibble(confint.default(modelo)) %>% set_names(c("li", "ls"))) %>%
+  mutate(manual = beta, OR = exp(estimate), or_li = exp(li), or_ls = exp(ls))
+
+coefs %>%
+  transmute(Término = term, `Coef. (manual)` = manual, `Coef. (glm)` = estimate,
+            `Error est.` = std.error, z = statistic, `Valor p` = fp(p.value),
+            OR, `IC 2.5%` = or_li, `IC 97.5%` = or_ls) %>%
+  tabla(digits = 3)
+```
+
+```{r modelo-forest, fig.height=4}
+coefs %>%
+  filter(term != "(Intercept)") %>%
+  mutate(term = fct_reorder(term, OR),
+         efecto = case_when(or_li > 1 ~ "Aumenta la rotación",
+                            or_ls < 1 ~ "Reduce la rotación",
+                            TRUE ~ "No significativo")) %>%
+  ggplot(aes(OR, term, color = efecto)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "grey40") +
+  geom_errorbarh(aes(xmin = or_li, xmax = or_ls), height = 0.2, linewidth = 0.8) +
+  geom_point(size = 3) +
+  scale_x_log10(breaks = c(0.25, 0.5, 1, 2, 4, 6)) +
+  scale_color_manual(values = c("Aumenta la rotación" = col_alerta,
+                                "Reduce la rotación" = col_primario,
+                                "No significativo" = "grey55")) +
+  labs(x = "Odds ratio (IC 95%)", y = NULL, color = NULL) +
+  theme(legend.position = "bottom")
+```
+
+**Figura 5.** *Odds ratios* del modelo con su intervalo al 95%, en escala logarítmica.
+
+## Interpretación y significancia
+
+Si $x_j$ aumenta en una unidad y lo demás queda fijo, el logit sube $\beta_j$ y los *odds* se multiplican por $e^{\beta_j}$:
+
+$$
+\frac{odds(x_j+1)}{odds(x_j)}=\frac{e^{\beta_0+\dots+\beta_j(x_j+1)+\dots}}{e^{\beta_0+\dots+\beta_jx_j+\dots}}=e^{\beta_j}
+$$
+
+Cada coeficiente se contrasta con la prueba de Wald, $z_j=\hat\beta_j/ee(\hat\beta_j)\sim N(0,1)$ bajo $H_0:\beta_j=0$, y el intervalo del OR es $\exp\{\hat\beta_j\pm1.96\,ee(\hat\beta_j)\}$. Para decidir si una variable completa aporta, o el modelo entero, se usa la razón de verosimilitud, que hace aquí el papel de la prueba F parcial de la Unidad 2:
+
+$$
+G=-2\left[\ell(\hat\beta_{reducido})-\ell(\hat\beta_{completo})\right]\sim\chi^2_{(q)}
+$$
+
+con $q$ igual al número de parámetros que se anulan.
+
+```{r modelo-valores, include=FALSE}
+cf <- coefs %>% column_to_rownames("term")
+ic <- function(t) paste0("IC 95%: ", f2(cf[t, "or_li"]), " a ", f2(cf[t, "or_ls"]))
+```
+
+Con las demás variables fijas, trabajar horas extra multiplica los *odds* de rotar por `r f2(cf["Horas_ExtraSi","OR"])` (`r ic("Horas_ExtraSi")`). Es el efecto más grande del modelo, y es mayor que el `r f2(bs["Horas_ExtraSi","OR"])` del análisis bivariado, así que las otras variables no lo explican. Los solteros tienen *odds* `r f2(cf["Estado_CivilSoltero","OR"])` veces los de los casados (`r ic("Estado_CivilSoltero")`), y los divorciados no se diferencian de los casados (`r fpi(cf["Estado_CivilDivorciado","p.value"])`).
+
+Frente a un empleado muy insatisfecho, los *odds* son `r red(cf["Satisfación_LaboralInsatisfecho","OR"])` menores en uno insatisfecho, `r red(cf["Satisfación_LaboralSatisfecho","OR"])` menores en uno satisfecho y `r red(cf["Satisfación_LaboralMuy satisfecho","OR"])` menores en uno muy satisfecho. El nivel "insatisfecho" queda en el borde (`r fpi(cf["Satisfación_LaboralInsatisfecho","p.value"])`) y lo leemos con cautela.
+
+Cada año de edad reduce los *odds* en `r red(cf["Edad","OR"])`, cada 1000 de ingreso en `r red(cf["Ingreso_Miles","OR"])` y cada año en el cargo en `r red(cf["Antigüedad_Cargo","OR"])`. Son reducciones menores que las de las regresiones simples (`r red(bs["Edad","OR"])`, `r red(bs["Ingreso_Miles","OR"])` y `r red(bs["Antigüedad_Cargo","OR"])`), lo esperable cuando las tres están correlacionadas y antes cada una cargaba con parte del efecto de las otras.
+
+**Tabla 7.** Razón de verosimilitud por covariable y para el modelo completo.
+
+```{r modelo-lr}
+anova_lr <- car::Anova(modelo, type = "II", test.statistic = "LR")
+
+# Prueba global calculada con la log-verosimilitud del modelo nulo:
+# l0 = n [ ybar ln(ybar) + (1 - ybar) ln(1 - ybar) ]
+l0  <- nrow(df) * (p_rot * log(p_rot) + (1 - p_rot) * log(1 - p_rot))
+G   <- -2 * (l0 - logv)
+gl  <- ncol(X) - 1
+r2_mcfadden <- 1 - logv / l0
+
+an <- as.data.frame(anova_lr) %>%
+  rownames_to_column("Contraste") %>%
+  set_names(c("Contraste", "G", "gl", "p")) %>%
+  arrange(desc(G)) %>%
+  bind_rows(tibble(Contraste = "Modelo completo (todas las β = 0)", G = G, gl = gl,
+                   p = pchisq(G, gl, lower.tail = FALSE)))
+
+an %>% mutate(`Valor p` = fp(p)) %>% select(Contraste, G, gl, `Valor p`) %>% tabla(digits = 2)
+```
+
+Las seis covariables son significativas al 5%, y `Estado_Civil` lo es como variable aunque "divorciado" no lo sea como categoría. Para el modelo completo, $\ell(\hat\beta_0)$ = `r f2(l0)` y $\ell(\hat\beta)$ = `r f2(logv)`, de donde $G$ = `r f2(G)` con `r gl` grados de libertad (`r fpi(pchisq(G, gl, lower.tail = FALSE))`). Es la misma diferencia de desviaciones que reporta `glm()` (`r f2(modelo$null.deviance - modelo$deviance)`). El pseudo-$R^2$ de McFadden, $1-\ell(\hat\beta)/\ell(\hat\beta_0)$, es `r f2(r2_mcfadden, 3)`: el modelo explica una parte de la rotación y deja espacio para otras variables de la base. El VIF del Anexo \@ref(anexo-vif) descarta multicolinealidad.
+
+# Evaluación del poder predictivo {#evaluacion}
+
+Evaluar el modelo con los mismos datos que lo estimaron lo favorece. Como en la validación cruzada de la Unidad 2, separamos al azar el 70% de la base para estimar y el 30% para evaluar, con la misma proporción de rotación en las dos partes.
+
+```{r particion}
+set.seed(123)
+idx <- unlist(lapply(split(seq_len(nrow(df)), df$y),
+                     function(i) sample(i, round(0.7 * length(i)))))
+train <- df[idx, ]
+test  <- df[-idx, ]
+
+modelo_tr <- glm(formula(modelo), family = binomial, data = train)
+p_train   <- predict(modelo_tr, type = "response")
+p_test    <- predict(modelo_tr, newdata = test, type = "response")
+
+c(n_entrenamiento = nrow(train), rotan_entrenamiento = sum(train$y),
+  n_prueba = nrow(test), rotan_prueba = sum(test$y))
+```
+
+Para un corte $c$ se interviene al empleado si $\hat P\ge c$, y de ahí salen
+
+$$
+\text{Sensibilidad}(c)=P(\hat P\ge c\mid Y=1),\qquad \text{Especificidad}(c)=P(\hat P<c\mid Y=0)
+$$
+
+La curva ROC dibuja la sensibilidad contra $1-$especificidad para todos los cortes, y el AUC es el área bajo esa curva. Tiene una lectura directa: es la probabilidad de que un empleado que rota reciba una probabilidad estimada mayor que uno que no rota. Por eso se puede calcular sin la curva, con el estadístico $U$ de Mann-Whitney:
+
+$$
+AUC=P\!\left(\hat P_{rota}>\hat P_{no\ rota}\right)=\frac{U}{n_1\,n_0}
+$$
+
+```{r roc, fig.height=4.8, out.width='70%'}
+roc_train <- roc(train$y, p_train, quiet = TRUE)
+roc_test  <- roc(test$y,  p_test,  quiet = TRUE)
+
+auc_train <- as.numeric(auc(roc_train))
+auc_test  <- as.numeric(auc(roc_test))
+ic_auc    <- as.numeric(ci.auc(roc_test))   # IC 95% de DeLong
+
+# Comprobación: AUC = U / (n1 * n0)
+n1 <- sum(test$y == 1); n0 <- sum(test$y == 0)
+U  <- unname(wilcox.test(p_test[test$y == 1], p_test[test$y == 0])$statistic)
+auc_manual <- U / (n1 * n0)
+
+ggroc(list(Entrenamiento = roc_train, Prueba = roc_test), linewidth = 1) +
+  geom_abline(intercept = 1, slope = 1, linetype = "dashed", color = "grey50") +
+  scale_color_manual(values = c(Entrenamiento = col_secundario, Prueba = col_primario),
+                     labels = c(paste0("Entrenamiento (AUC = ", f2(auc_train, 3), ")"),
+                                paste0("Prueba (AUC = ", f2(auc_test, 3), ")"))) +
+  labs(x = "Especificidad", y = "Sensibilidad", color = NULL) +
+  coord_equal() +
+  theme(legend.position = "bottom")
+```
+
+**Figura 6.** Curva ROC en entrenamiento y prueba. La diagonal es un modelo que clasifica al azar.
+
+En la muestra de prueba, $U$ = `r f2(U, 0)` con $n_1$ = `r n1` y $n_0$ = `r n0`, lo que da un AUC de `r f2(auc_manual, 3)`, el mismo valor que entrega `pROC`. Su intervalo de DeLong al 95% va de `r f2(ic_auc[1], 3)` a `r f2(ic_auc[3], 3)` y no toca el 0.5 del azar. En la escala de Hosmer y Lemeshow es una discriminación `r leer_auc(auc_test)`. El AUC de entrenamiento es `r f2(auc_train, 3)`, casi igual, así que no hay sobreajuste; la validación cruzada del Anexo \@ref(anexo-cv) da lo mismo. El modelo sirve para ordenar a los empleados por riesgo, y con seis variables no alcanza para dar por seguro lo que hará una persona en particular.
+
+# Predicción y punto de corte {#corte}
+
+## Sensibilidad del punto de corte
+
+El corte se puede deducir antes de mirar los datos. Sea $C_{FN}$ el costo de no intervenir a alguien que rota y $C_{FP}$ el de intervenir a alguien que no iba a rotar. Para un empleado con probabilidad $\hat P$, no intervenir tiene un costo esperado de $\hat P\,C_{FN}$ e intervenir uno de $(1-\hat P)\,C_{FP}$. Conviene intervenir cuando
+
+$$
+\hat P\,C_{FN}\ \ge\ (1-\hat P)\,C_{FP}
+\quad\Longleftrightarrow\quad
+\hat P\ \ge\ c^{*}=\frac{C_{FP}}{C_{FP}+C_{FN}}=\frac{1}{1+k},\qquad k=\frac{C_{FN}}{C_{FP}}
+$$
+
+El corte de 0.5 solo es óptimo si los dos errores cuestan lo mismo ($k=1$). Perder a un empleado cuesta más que una conversación de seguimiento, así que $k>1$ y el corte debe quedar por debajo de 0.5. Cuando no se conocen los costos, el criterio usual es el índice de Youden, que da igual peso a los dos errores en términos de tasas:
+
+$$
+J(c)=\text{Sensibilidad}(c)+\text{Especificidad}(c)-1
+$$
+
+Elegimos el corte que maximiza $J$ en entrenamiento y lo evaluamos en prueba, para no calificarlo con los datos que lo definieron.
+
+```{r corte-youden}
+youden <- coords(roc_train, "best", best.method = "youden",
+                 ret = c("threshold", "sensitivity", "specificity"))
+corte  <- round(youden$threshold[1], 2)
+k_impl <- (1 - corte) / corte
+
+c(corte_youden = corte, k_implicito = k_impl)
+```
+
+```{r corte-curvas, fig.height=4.2}
+rejilla <- map_dfr(seq(0.02, 0.70, by = 0.01), ~ metricas_corte(p_test, test$y, .x))
+
+rejilla %>%
+  select(Corte, Sensibilidad, Especificidad, Exactitud) %>%
+  pivot_longer(-Corte, names_to = "Medida", values_to = "valor") %>%
+  ggplot(aes(Corte, valor, color = Medida)) +
+  geom_line(linewidth = 1) +
+  geom_vline(xintercept = corte, linetype = "dashed", color = "grey30") +
+  geom_vline(xintercept = 0.5, linetype = "dotted", color = "grey30") +
+  annotate("text", x = corte, y = 1.04, label = paste0("Corte elegido (", corte, ")"), size = 3.2, hjust = -0.05) +
+  annotate("text", x = 0.5, y = 1.04, label = "Corte 0.5", size = 3.2, hjust = -0.1) +
+  scale_color_manual(values = c(Sensibilidad = col_alerta, Especificidad = col_primario, Exactitud = "#F2B134")) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1.06), breaks = seq(0, 1, 0.25)) +
+  labs(x = "Punto de corte", y = NULL, color = NULL) +
+  theme(legend.position = "bottom")
+```
+
+**Figura 7.** Sensibilidad, especificidad y exactitud en la muestra de prueba según el corte.
+
+**Tabla 8.** Desempeño en la muestra de prueba para distintos cortes. La columna $k$ es la relación de costos $C_{FN}/C_{FP}$ para la que ese corte sería el óptimo. VPP: proporción de intervenidos que sí rotan.
+
+```{r corte-tabla}
+cortes_tabla <- sort(unique(c(0.10, 0.15, 0.20, corte, 0.25, 0.30, 0.40, 0.50)))
+sens_corte   <- map_dfr(cortes_tabla, ~ metricas_corte(p_test, test$y, .x)) %>%
+  mutate(k = (1 - Corte) / Corte, J = Sensibilidad + Especificidad - 1)
+
+sens_corte %>%
+  mutate(across(c(Sensibilidad, Especificidad, VPP, Exactitud, Intervenidos), ~ pct(.x)),
+         k = f2(k, 1), J = f2(J, 3)) %>%
+  select(Corte, k, VP, FP, FN, VN, Sensibilidad, Especificidad, J, VPP, Exactitud, Intervenidos) %>%
+  tabla() %>%
+  row_spec(which(sens_corte$Corte == corte), bold = TRUE, background = "#E8F1FA")
+```
+
+```{r corte-valores, include=FALSE}
+m_c  <- metricas_corte(p_test, test$y, corte)
+m_05 <- metricas_corte(p_test, test$y, 0.50)
+```
+
+El corte de Youden es `r corte`, cerca de la proporción de rotación de la base, y equivale a suponer que un falso negativo cuesta `r f2(k_impl, 1)` veces lo que un falso positivo. Con él, el modelo detecta en prueba a `r m_c$VP` de los `r m_c$VP + m_c$FN` empleados que rotaron (sensibilidad de `r pct(m_c$Sensibilidad)`) y habría que intervenir al `r pct(m_c$Intervenidos)` de la planta. De cada 100 intervenidos, `r f2(100 * m_c$VPP, 0)` iban a rotar, `r f2(m_c$VPP / mean(test$y), 1)` veces lo que se lograría eligiendo al azar.
+
+Con 0.5 la exactitud sube a `r pct(m_05$Exactitud)`, pero solo se detectan `r m_05$VP` de los `r m_05$VP + m_05$FN`. Esa exactitud es prácticamente la de decir que nadie rota (`r pct(1 - mean(test$y))`), tal como se anticipó en el análisis univariado. Bajar el corte a 0.10 detecta a casi todos y obliga a intervenir a más de la mitad de la planta. La zona útil está entre 0.15 y 0.30, y dentro de ella la empresa puede mover el corte según su propia relación de costos $k$.
+
+## Predicción para un empleado hipotético
+
+Tomamos un empleado de 28 años, soltero, que trabaja horas extra, se declara insatisfecho, gana 3000 al mes y lleva un año en el cargo. La predicción sale de reemplazar su perfil $x_0$ en el modelo estimado con toda la base, y el intervalo se construye en la escala logit, donde $\hat\eta_0$ es aproximadamente normal:
+
+$$
+\hat\eta_0=x_0'\hat\beta,\qquad
+\hat P_0=\frac{1}{1+e^{-\hat\eta_0}},\qquad
+ee(\hat\eta_0)=\sqrt{x_0'\,\widehat V(\hat\beta)\,x_0},\qquad
+IC_{95\%}(P_0)=\frac{1}{1+e^{-(\hat\eta_0\pm1.96\,ee)}}
+$$
+
+```{r prediccion}
+nuevo <- data.frame(
+  Horas_Extra         = factor("Si", levels = levels(df$Horas_Extra)),
+  Satisfación_Laboral = factor("Insatisfecho", levels = levels(df$Satisfación_Laboral)),
+  Estado_Civil        = factor("Soltero", levels = levels(df$Estado_Civil)),
+  Edad                = 28,
+  Ingreso_Miles       = 3,
+  Antigüedad_Cargo    = 1
+)
+
+# Cálculo matricial con los coeficientes y la varianza obtenidos a mano
+x0      <- as.vector(model.matrix(delete.response(terms(modelo)), nuevo))
+eta0    <- sum(x0 * beta)
+ee0     <- sqrt(as.numeric(t(x0) %*% V_man %*% x0))
+p_nuevo <- 1 / (1 + exp(-eta0))
+ic_nuevo <- 1 / (1 + exp(-(eta0 + c(-1, 1) * qnorm(0.975) * ee0)))
+
+decidir <- function(p) ifelse(p >= corte, "Intervenir", "No intervenir")
+
+round(c(eta0 = eta0, ee = ee0, P = p_nuevo, IC_inf = ic_nuevo[1], IC_sup = ic_nuevo[2],
+        P_predict_glm = unname(predict(modelo, newdata = nuevo, type = "response"))), 4)
+```
+
+```{r prediccion-valores, include=FALSE}
+b  <- function(t) cf[t, "estimate"]
+sg <- function(x, d = 3) paste0(ifelse(x >= 0, "+", "-"), f2(abs(x), d))
+```
+
+Al reemplazar,
+
+$$
+\hat\eta_0=`r f2(b("(Intercept)"), 3)``r sg(b("Horas_ExtraSi"))``r sg(b("Satisfación_LaboralInsatisfecho"))``r sg(b("Estado_CivilSoltero"))``r sg(b("Edad"), 4)`(28)`r sg(b("Ingreso_Miles"), 4)`(3)`r sg(b("Antigüedad_Cargo"), 4)`(1)=`r f2(eta0, 3)`
+\quad\Longrightarrow\quad
+\hat P_0=\frac{1}{1+e^{-`r f2(eta0, 3)`}}=`r f2(p_nuevo, 3)`
+$$
+
+La probabilidad de que este empleado rote es `r pct(p_nuevo)` (IC 95%: `r pct(ic_nuevo[1])` a `r pct(ic_nuevo[2])`), `r f2(p_nuevo / p_rot, 1)` veces la rotación promedio. Todo el intervalo queda por encima del corte de `r corte`, así que la decisión es intervenir.
+
+¿Con qué medida? El mismo modelo deja comparar. Edad y estado civil se quedan fijos porque la empresa no los gestiona.
+
+**Tabla 9.** Probabilidad de rotación del empleado hipotético según la medida que se le aplique.
+
+```{r escenarios}
+escenario <- function(nombre, ...) {
+  d <- nuevo
+  cambios <- list(...)
+  for (v in names(cambios)) {
+    d[[v]] <- if (is.factor(d[[v]])) factor(cambios[[v]], levels = levels(d[[v]])) else cambios[[v]]
+  }
+  tibble(Escenario = nombre, p = as.numeric(predict(modelo, newdata = d, type = "response")))
+}
+
+escenarios <- bind_rows(
+  escenario("Situación actual"),
+  escenario("Aumento salarial de 1000", Ingreso_Miles = 4),
+  escenario("Pasa a muy satisfecho", Satisfación_Laboral = "Muy satisfecho"),
+  escenario("Deja las horas extra", Horas_Extra = "No"),
+  escenario("Deja las horas extra y pasa a muy satisfecho",
+            Horas_Extra = "No", Satisfación_Laboral = "Muy satisfecho")
+) %>%
+  mutate(Decisión = decidir(p))
+
+escenarios %>%
+  transmute(Escenario, `Probabilidad de rotar` = pct(p), Decisión) %>%
+  tabla()
+```
+
+```{r escenarios-valores, include=FALSE}
+es <- escenarios %>% column_to_rownames("Escenario")
+```
+
+Quitarle las horas extra es lo que más baja su riesgo, de `r pct(es["Situación actual","p"])` a `r pct(es["Deja las horas extra","p"])`. El aumento de 1000 casi no lo mueve. Ninguna medida sola lo deja por debajo del corte; `r ifelse(es["Deja las horas extra y pasa a muy satisfecho","p"] < corte, "hace falta combinar la carga de trabajo con la satisfacción para lograrlo", "ni siquiera la combinación de carga y satisfacción lo logra")`. Estas cifras describen a empleados con ese perfil en datos observados. No prueban que la medida cause la reducción, y eso habría que comprobarlo con un piloto.
+
+# Conclusiones y estrategia
+
+Las seis hipótesis se confirmaron, tanto variable por variable como en el modelo conjunto. Las horas extra son el factor que más pesa (OR = `r f2(cf["Horas_ExtraSi","OR"])`), por encima del salario, y le sigue ser soltero (OR = `r f2(cf["Estado_CivilSoltero","OR"])`). El modelo discrimina de forma `r leer_auc(auc_test)` (AUC = `r f2(auc_test, 3)` en datos que no vio) y con el corte de `r corte` detecta al `r pct(m_c$Sensibilidad, 0)` de quienes rotan revisando al `r pct(m_c$Intervenidos, 0)` de la planta. Tiene límites claros: cerca de `r f2(100 * (1 - m_c$VPP), 0)` de cada 100 empleados señalados no iban a rotar, usa seis de las 23 variables disponibles y lo que mide son asociaciones.
+
+Con base en las variables significativas, la estrategia que proponemos es esta:
+
+1. Empezar por las horas extra. El `r pct(p_he["Si"])` de la planta las trabaja y en ese grupo rota el `r pct(tc("Horas_Extra","Si"))`. Hay que ubicar los cargos donde son habituales, reforzarlos con más personal o más turnos y poner un tope mensual por persona.
+2. Atender a los muy insatisfechos, donde rota el `r pct(tc("Satisfación_Laboral","Muy insatisfecho"))`. Medir la satisfacción con regularidad y conversar con ese grupo para saber si el problema es el jefe, las tareas o la falta de crecimiento. Salir del nivel más bajo ya reduce los *odds* en `r red(cf["Satisfación_LaboralInsatisfecho","OR"])`.
+3. Revisar los salarios más bajos y no subirlos a todos. Cada 1000 adicionales reducen los *odds* apenas `r red(cf["Ingreso_Miles","OR"])`, de modo que un aumento general sería caro para lo que consigue; la rotación está en la franja de menores ingresos.
+4. Acompañar los dos primeros años en el cargo, con inducción y seguimiento. Quienes rotan llevan una mediana de `r f2(pq["Antigüedad_Cargo","Mediana (rota)"], 0)` años en el puesto.
+5. Usar la edad y el estado civil solo para entender al grupo que más rota. Los empleados jóvenes y solteros valoran el plan de carrera, la formación y la movilidad interna. Estas dos variables no deben pesar en contrataciones, ascensos ni salarios.
+6. Calcular cada período la probabilidad de rotación de cada empleado y hacer seguimiento a quienes superen `r corte`. Cuando la empresa conozca sus costos de reemplazo y de intervención, el corte se ajusta con $c^{*}=1/(1+k)$.
+
+# Anexos
+
+## Valores atípicos y observaciones influyentes {#anexo-atipicos}
+
+**Tabla 10.** Valores atípicos por variable según la regla $[Q_1-1.5\,IQR,\ Q_3+1.5\,IQR]$.
+
+```{r anexo-atipicos}
+atipicos <- df_full %>%
+  select(where(is.numeric), -y, -Ingreso_Miles) %>%
+  pivot_longer(everything(), names_to = "Variable", values_to = "valor") %>%
+  group_by(Variable) %>%
+  summarise(Q1 = quantile(valor, 0.25), Q3 = quantile(valor, 0.75),
+            `Límite inferior` = Q1 - 1.5 * (Q3 - Q1),
+            `Límite superior` = Q3 + 1.5 * (Q3 - Q1),
+            Atípicos = sum(valor < `Límite inferior` | valor > `Límite superior`),
+            `% atípicos` = 100 * Atípicos / n()) %>%
+  arrange(desc(`% atípicos`))
+
+tabla(atipicos, digits = 1)
+```
+
+```{r anexo-cook, fig.height=3.6}
+cook <- cooks.distance(modelo)
+
+tibble(obs = seq_along(cook), cook = cook) %>%
+  ggplot(aes(obs, cook)) +
+  geom_segment(aes(xend = obs, yend = 0), color = col_primario, alpha = 0.6) +
+  labs(x = "Observación", y = "Distancia de Cook")
+```
+
+**Figura 8.** Distancia de Cook de cada observación en el modelo logístico.
+
+`r sum(atipicos[["Atípicos"]] > 0)` de las `r nrow(atipicos)` variables cuantitativas tienen valores atípicos. Corresponden a salarios altos y trayectorias largas, que son datos plausibles, y no los eliminamos. Tampoco afectan el modelo: la mayor distancia de Cook es `r f2(max(cook), 4)` (observación `r which.max(cook)`), muy lejos del umbral de 1.
+
+## Multicolinealidad {#anexo-vif}
+
+**Tabla 11.** Factor de inflación de varianza generalizado.
+
+```{r anexo-vif}
+vif_mod <- car::vif(modelo)
+
+as.data.frame(vif_mod) %>%
+  rownames_to_column("Variable") %>%
+  set_names(c("Variable", "GVIF", "gl", "GVIF^(1/(2·gl))")) %>%
+  tabla(digits = 3)
+```
+
+El mayor GVIF es `r f2(max(vif_mod[, "GVIF"]))`, muy por debajo del umbral de 10 de la Unidad 2. No hay multicolinealidad.
+
+## Validación cruzada {#anexo-cv}
+
+**Tabla 12.** Validación cruzada con 10 pliegues estratificados.
+
+```{r anexo-cv}
+set.seed(2026)
+k_pl <- 10
+pliegue <- integer(nrow(df))
+for (clase in unique(df$y)) {
+  i <- which(df$y == clase)
+  pliegue[i] <- sample(rep(1:k_pl, length.out = length(i)))
+}
+
+cv <- map_dfr(1:k_pl, function(j) {
+  m  <- glm(formula(modelo), family = binomial, data = df[pliegue != j, ])
+  pj <- predict(m, newdata = df[pliegue == j, ], type = "response")
+  yj <- df$y[pliegue == j]
+  met <- metricas_corte(pj, yj, corte)
+  tibble(AUC = as.numeric(auc(roc(yj, pj, quiet = TRUE))),
+         Sensibilidad = met$Sensibilidad, Especificidad = met$Especificidad)
+})
+
+cv %>%
+  pivot_longer(everything(), names_to = "Medida", values_to = "v") %>%
+  group_by(Medida) %>%
+  summarise(Media = mean(v), `Desviación estándar` = sd(v), Mínimo = min(v), Máximo = max(v)) %>%
+  tabla(digits = 3)
+```
+
+El AUC promedio de los 10 pliegues es `r f2(mean(cv$AUC), 3)`, prácticamente el de la muestra de prueba (`r f2(auc_test, 3)`). El resultado no depende de la partición. La sensibilidad y la especificidad se calculan con el corte de `r corte`.
+
+## Información de sesión
+
+```{r sesion}
+sessionInfo()
+```
