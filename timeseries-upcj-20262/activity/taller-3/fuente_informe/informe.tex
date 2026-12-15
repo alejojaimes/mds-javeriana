@@ -1,0 +1,102 @@
+\documentclass[conference,10pt]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+
+\renewcommand{\abstractname}{Resumen}
+\renewcommand{\IEEEkeywordsname}{Palabras clave}
+\renewcommand{\tablename}{Tabla}
+\renewcommand{\refname}{Referencias}
+\renewcommand{\figurename}{Fig.}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+
+\begin{document}
+
+\title{\vspace{-6mm}\IfFileExists{logo_javeriana_cali.png}{\includegraphics[height=1.7cm]{logo_javeriana_cali.png}\\[1mm]}{}
+Pronóstico de ocupados con modelos ARIMA\vspace{-2mm}}
+
+\author{\IEEEauthorblockN{Juan Alejandro Carrillo Jaimes}
+\IEEEauthorblockA{Maestría en Ciencia de Datos, Pontificia Universidad Javeriana Cali\\
+Modelos de pronóstico basados en series de tiempo. Taller 3}\vspace{-9mm}}
+
+\maketitle
+
+\begin{abstract}
+Busqué el mejor ARIMA para pronosticar los ocupados de julio a diciembre de 2019. Fue SARIMA(0,1,1)(1,1,0)$_{12}$, con RMSE de 107,7 mil en la prueba y 163,4 en origen móvil; no supera a Holt-Winters, el mejor del taller anterior (105,0 y 148,4).
+\end{abstract}
+
+\begin{IEEEkeywords}
+series de tiempo, ARIMA, SARIMA, Box-Jenkins, mercado laboral.
+\end{IEEEkeywords}
+
+\section{Datos}
+Uso los ocupados mensuales de las 13 principales ciudades, en miles, de enero de 2001 a junio de 2019 (222 datos) \cite{agudelo,dane}. Crece hasta 2015, se estanca desde 2016 y tiene estacionalidad anual fuerte. Según ADF y KPSS es $I(1)$.
+
+\section{Metodología}
+Seguí la técnica de Box-Jenkins \cite{agudelo,box}. La ACF y la PACF de $\Delta\Delta_{12}y_t$ sugieren un MA(1) regular y un término estacional. El modelo elegido es
+\begin{equation}
+(1-\Phi_1 L^{12})(1-L)(1-L^{12})\,y_t=(1+\theta_1 L)\,\varepsilon_t .
+\end{equation}
+Comparé tres versiones de \emph{auto\_arima} (sin estacionalidad, estacional y con $D=1$), los candidatos de Box-Jenkins y 72 SARIMA con $d=1$, $p,q\le2$, $P,Q,D\le1$. Como en el Taller 2, evalué con los últimos 12 meses y con 18 orígenes móviles a 6 meses, y elegí por el RMSE de esta validación y por parsimonia.
+
+\section{Resultados}
+En la Tabla~\ref{tab:sel}, sin estacionalidad el ARIMA duplica el error. Los mejores SARIMA usan $d=D=1$. Modelos más grandes quedan arriba por décimas, pero con toda la muestra colapsan a SARIMA(0,1,1)(1,1,0)$_{12}$ ($\theta_1=-0{,}63$, $\Phi_1=-0{,}47$, ambos significativos). Ningún ARIMA supera a Holt-Winters en la validación móvil, donde ganan los modelos estacionales simples porque 2017--2019 fue un periodo estancado.
+
+\emph{Supuestos con todos los datos.} Con los 222 meses, \emph{auto\_arima} elige SARIMA(0,1,1)(1,0,1)$_{12}$ con constante. Sus residuales son ruido blanco gaussiano (rachas $p=0{,}16$; Ljung-Box, 24 rezagos, $p=0{,}93$; ARCH $p=0{,}69$; Shapiro-Wilk $p=0{,}44$), pero pronostica peor (RMSE$_{cv}=178{,}7$). Los residuales del SARIMA elegido son normales, con algo de autocorrelación en el rezago 24 ($p=0{,}03$) y heteroscedasticidad ($p=0{,}001$); por eso usé intervalos bootstrap con 2.000 trayectorias.
+
+\begin{table}[!h]
+\caption{Error de pronóstico (miles de personas; SARIMA con $m=12$)}
+\label{tab:sel}
+\centering
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Modelo & RMSE & MAPE & RMSE$_{cv}$\\
+\midrule
+MA desest., $k=12$ (Act. 1) & 113,4 & 0,86\,\% & 135,9\\
+Ingenuo estacional & 131,2 & 0,99\,\% & 137,7\\
+\textbf{HW, ETS(A,Ad,A) (Taller 2)} & \textbf{105,0} & \textbf{0,79\,\%} & \textbf{148,4}\\
+\textbf{SARIMA(0,1,1)(1,1,0)} & \textbf{107,7} & \textbf{0,79\,\%} & \textbf{163,4}\\
+SARIMA(1,1,0)(1,1,0) & 97,0 & 0,71\,\% & 173,1\\
+\emph{auto\_arima} estacional & 185,1 & 1,60\,\% & 176,5\\
+\emph{auto\_arima} no estacional & 290,7 & 2,22\,\% & 302,9\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{fig_ieee.pdf}
+\caption{Ocupados desde 2016 y pronósticos del SARIMA y de Holt-Winters.}
+\label{fig:pron}
+\end{figure}
+
+\begin{table}[!h]
+\caption{Pronóstico de ocupados en 2019 (miles de personas). IC 95\,\% bootstrap del SARIMA: de $\pm260$ en julio a $\pm350$ en diciembre}
+\label{tab:pron}
+\centering
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & Jul & Ago & Sep & Oct & Nov & Dic\\
+\midrule
+SARIMA & 10.824 & 10.823 & 10.927 & 10.876 & 10.823 & 10.849\\
+HW & 10.861 & 10.839 & 10.960 & 10.963 & 10.953 & 10.907\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Conclusiones y limitaciones}
+El SARIMA, estimado con los 222 meses (Tabla~\ref{tab:pron}, Fig.~\ref{fig:pron}), no mejora al mejor modelo anterior. Ambos proyectan estabilidad; el SARIMA queda entre 17 y 130 mil por debajo, dentro de los intervalos. Mantengo Holt-Winters como pronóstico recomendado. Cumplir los supuestos no garantiza pronosticar mejor.
+
+Los modelos solo usan el pasado: no ven el ciclo económico ni choques como la pandemia de 2020. La validación cubre un periodo corto y las diferencias entre modelos son pequeñas.
+
+\begin{thebibliography}{4}
+\bibitem{agudelo} D. F. Agudelo, ``Modelos ARMA, ARIMA y estimación,'' notas de clase, Pontificia Universidad Javeriana Cali, 2026.
+\bibitem{box} G. E. P. Box y G. M. Jenkins, \emph{Time Series Analysis: Forecasting and Control}. San Francisco: Holden-Day, 1976.
+\bibitem{dane} DANE, ``Gran Encuesta Integrada de Hogares (GEIH),'' Bogotá.
+\end{thebibliography}
+
+\end{document}
